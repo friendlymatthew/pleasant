@@ -45,32 +45,46 @@ impl CompiledKernel {
         input: &Buffer<I>,
         output: &Buffer<O>,
     ) -> Result<Dispatch> {
+        self.bind_dispatch(gpu, input.len(), input, &[output])
+    }
+
+    // Propagation runs over the output length, while its input holds only
+    // one offset per block. Local scans also bind a second writable buffer.
+    fn bind_dispatch<I: StorageType, O: StorageType>(
+        &self,
+        gpu: &Gpu,
+        len: usize,
+        input: &Buffer<I>,
+        outputs: &[&Buffer<O>],
+    ) -> Result<Dispatch> {
         ensure!(
-            self.kernel.inputs == [I::TYPE] && self.kernel.outputs == [O::TYPE],
+            self.kernel.inputs == [I::TYPE]
+                && self.kernel.outputs.len() == outputs.len()
+                && self.kernel.outputs.iter().all(|ty| *ty == O::TYPE),
             "kernel types do not match the input and output buffers"
         );
 
         let device = gpu.device();
         let grid = linear_grid(
-            input.len(),
+            len,
             self.kernel.block_size(),
             device.limits().max_compute_workgroups_per_dimension,
         )?;
+
+        let entries = std::iter::once(input.raw())
+            .chain(outputs.iter().map(|buffer| buffer.raw()))
+            .enumerate()
+            .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource: buffer.as_entire_binding(),
+            })
+            .collect::<Vec<_>>();
 
         let bindings = capture_errors(device, || {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("pleasant dispatch"),
                 layout: &self.pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: input.raw().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: output.raw().as_entire_binding(),
-                    },
-                ],
+                entries: &entries,
             })
         })
         .context("failed to create the dispatch bind group")?;
@@ -112,6 +126,11 @@ enum CompiledOperation<O> {
     Map {
         kernel: CompiledKernel,
     },
+    PrefixScan {
+        initial: CompiledKernel,
+        totals: CompiledKernel,
+        propagate: CompiledKernel,
+    },
     Reduce {
         initial: CompiledKernel,
         partial: CompiledKernel,
@@ -122,7 +141,7 @@ enum CompiledOperation<O> {
 impl<O: StorageType> CompiledOperation<O> {
     fn output_len(&self, input_len: usize) -> usize {
         match self {
-            Self::Map { .. } => input_len,
+            Self::Map { .. } | Self::PrefixScan { .. } => input_len,
             Self::Reduce { .. } => 1,
         }
     }
@@ -135,6 +154,11 @@ impl<O: StorageType> CompiledOperation<O> {
     ) -> Result<ExecutionPlan> {
         match self {
             Self::Map { kernel } => prepare_map(gpu, input, output, kernel),
+            Self::PrefixScan {
+                initial,
+                totals,
+                propagate,
+            } => prepare_prefix_scan(gpu, input, output, initial, totals, propagate),
             Self::Reduce {
                 initial,
                 partial,
@@ -157,6 +181,65 @@ fn prepare_map<I: StorageType, O: StorageType>(
     }
 
     Ok(ExecutionPlan::compute(gpu, dispatches))
+}
+
+fn prepare_prefix_scan<I: StorageType, O: StorageType>(
+    gpu: &Gpu,
+    input: &Buffer<I>,
+    output: &Buffer<O>,
+    initial: &CompiledKernel,
+    totals: &CompiledKernel,
+    propagate: &CompiledKernel,
+) -> Result<ExecutionPlan> {
+    let mut dispatches = Vec::new();
+
+    if !input.is_empty() {
+        scan_level(
+            gpu,
+            input,
+            output,
+            initial,
+            totals,
+            propagate,
+            &mut dispatches,
+        )?;
+    }
+
+    Ok(ExecutionPlan::compute(gpu, dispatches))
+}
+
+fn scan_level<I: StorageType, O: StorageType>(
+    gpu: &Gpu,
+    input: &Buffer<I>,
+    output: &Buffer<O>,
+    local: &CompiledKernel,
+    totals: &CompiledKernel,
+    propagate: &CompiledKernel,
+    dispatches: &mut Vec<Dispatch>,
+) -> Result<()> {
+    let groups = input.len().div_ceil(local.kernel.block_size() as usize);
+    let block_totals = gpu.allocate::<O>(groups)?;
+
+    dispatches.push(local.bind_dispatch(gpu, input.len(), input, &[output, &block_totals])?);
+
+    if groups > 1 {
+        let offsets = gpu.allocate::<O>(groups)?;
+
+        // Finish every prefix at the coarser level before reading its offsets.
+        scan_level(
+            gpu,
+            &block_totals,
+            &offsets,
+            totals,
+            totals,
+            propagate,
+            dispatches,
+        )?;
+
+        dispatches.push(propagate.bind_dispatch(gpu, output.len(), &offsets, &[output])?);
+    }
+
+    Ok(())
 }
 
 fn prepare_reduce<I: StorageType, O: StorageType>(
@@ -227,6 +310,31 @@ impl<I: StorageType, O: StorageType> CompiledPipeline<I, O> {
         let kernel = CompiledKernel::compile(gpu.device(), kernel, "pleasant map")?;
 
         Ok(Self::new(gpu, CompiledOperation::Map { kernel }))
+    }
+
+    pub(crate) fn compile_prefix_scan(
+        gpu: &Gpu,
+        initial: Kernel,
+        totals: Kernel,
+        propagate: Kernel,
+    ) -> Result<Self> {
+        let device = gpu.device();
+
+        let operation = CompiledOperation::PrefixScan {
+            initial: CompiledKernel::compile(device, initial, "pleasant local prefix scan")?,
+            totals: CompiledKernel::compile(
+                device,
+                totals,
+                "pleasant prefix scan of block totals",
+            )?,
+            propagate: CompiledKernel::compile(
+                device,
+                propagate,
+                "pleasant prefix offset propagation",
+            )?,
+        };
+
+        Ok(Self::new(gpu, operation))
     }
 
     pub(crate) fn compile_reduction(
@@ -307,6 +415,11 @@ impl<I: StorageType, O: StorageType> CompiledPipeline<I, O> {
     pub fn wgsl(&self) -> impl ExactSizeIterator<Item = &str> {
         let kernels = match &self.operation {
             CompiledOperation::Map { kernel } => vec![kernel],
+            CompiledOperation::PrefixScan {
+                initial,
+                totals,
+                propagate,
+            } => vec![initial, totals, propagate],
             CompiledOperation::Reduce {
                 initial, partial, ..
             } => vec![initial, partial],

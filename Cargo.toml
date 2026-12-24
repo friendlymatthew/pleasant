@@ -1,9 +1,12 @@
 [package]
 name = "pleasant"
 authors = ["friendlymatthew"]
-description = "iterator based GPU computing"
+description = "Build GPU compute pipelines with iterator-style maps and reductions using wgpu"
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/friendlymatthew/pleasant"
+readme = "README.md"
 
 [dependencies]
 anyhow = "1"

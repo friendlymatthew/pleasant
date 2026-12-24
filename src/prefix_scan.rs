@@ -82,8 +82,11 @@ impl<I: StorageType, O: StorageType> PrefixScan<I, O> {
     }
 
     pub fn compile(&self, gpu: &Gpu) -> Result<CompiledPipeline<I, O>> {
-        let initial =
-            wgsl::emit_prefix_scan::<I, O>(&self.monoid, self.kind, Some(self.transform_wgsl()));
+        let initial = wgsl::emit_prefix_scan::<I, O>(
+            &self.monoid,
+            self.kind,
+            Some(self.pipeline.transform()),
+        );
 
         let totals = wgsl::emit_prefix_scan::<O, O>(&self.monoid, PrefixScanKind::Exclusive, None);
         let propagate = wgsl::emit_propagate(&self.monoid);
@@ -96,6 +99,38 @@ impl<I: StorageType, O: StorageType> PrefixScan<I, O> {
 mod tests {
     use super::*;
     use crate::{Expr, Product, Sum};
+
+    #[test]
+    fn enumerate_tracks_original_positions_across_scan_levels() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = gpu.allocate::<i32>(65_537)?;
+        let positions = Pipeline::<i32>::new().enumerate().map(|(i, _)| i);
+
+        for (scan, inclusive) in [
+            (positions.inclusive_prefix_scan(Sum), true),
+            (positions.exclusive_prefix_scan(Sum), false),
+        ] {
+            let compiled = scan.compile(&gpu)?;
+            let mut sources = compiled.wgsl();
+
+            assert!(sources.next().unwrap().contains("transform(input[i], i)"));
+            assert!(sources.all(|source| !source.contains("transform")));
+
+            let output = compiled.run(&input)?.readback()?;
+            let mut sum = 0u32;
+
+            assert_eq!(output.len(), input.len());
+
+            for (i, value) in output.into_iter().enumerate() {
+                let before = sum;
+                sum += i as u32;
+
+                assert_eq!(value, if inclusive { sum } else { before }, "index {i}");
+            }
+        }
+
+        Ok(())
+    }
 
     #[test]
     fn symbolic_scans_reuse_the_map() {

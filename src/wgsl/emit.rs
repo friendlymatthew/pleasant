@@ -34,6 +34,7 @@ pub(super) fn emit_literal(literal: Lit) -> String {
 fn emit_operand(graph: &Graph, id: NodeId) -> String {
     match graph.get_node(id).node {
         Node::Arg(index) => format!("arg{index}"),
+        Node::Index => "index".into(),
         Node::Lit(literal) => emit_literal(literal),
         _ => format!("v{}", id.index()),
     }
@@ -82,7 +83,7 @@ fn emit_node(graph: &Graph, node: Node) -> Option<String> {
     let operand = |id| emit_operand(graph, id);
 
     match node {
-        Node::Arg(_) | Node::Lit(_) => None,
+        Node::Arg(_) | Node::Index | Node::Lit(_) => None,
         Node::Unary { op, arg } => Some(emit_unary(op, &operand(arg))),
         Node::Binary { op, lhs, rhs } => Some(emit_binary(op, &operand(lhs), &operand(rhs))),
         Node::Select {
@@ -101,13 +102,18 @@ fn emit_node(graph: &Graph, node: Node) -> Option<String> {
     }
 }
 
-fn emit_body(graph: &Graph, root: NodeId) -> String {
+fn emit_body(graph: &Graph, root: NodeId) -> (String, bool) {
+    let mut uses_index = false;
     let reachable = graph.reachable(root);
     let mut source = String::new();
 
     for (id, node) in graph.iter().take(root.index() + 1) {
         if !reachable[id.index()] {
             continue;
+        }
+
+        if node.node == Node::Index {
+            uses_index = true;
         }
 
         if let Some(expression) = emit_node(graph, node.node) {
@@ -117,10 +123,10 @@ fn emit_body(graph: &Graph, root: NodeId) -> String {
 
     writeln!(source, "    return {};", emit_operand(graph, root)).unwrap();
 
-    source
+    (source, uses_index)
 }
 
-/// the entire graph defines the signature, even when the result ignores an argument
+/// Explicit arguments are retained even when unused.
 fn collect_arguments(graph: &Graph) -> BTreeMap<u32, Type> {
     let mut arguments = BTreeMap::new();
 
@@ -135,26 +141,55 @@ fn collect_arguments(graph: &Graph) -> BTreeMap<u32, Type> {
     arguments
 }
 
-/// the caller supplies a valid, compiler-controlled WGSL function name
+pub(crate) struct Transform {
+    pub(crate) source: String,
+    pub(super) call: &'static str,
+}
+
+pub(crate) fn emit_transform(graph: &Graph, root: NodeId) -> Transform {
+    let (source, uses_index) = build_function(graph, root, "transform");
+    let call = if uses_index {
+        "transform(input[i], i)"
+    } else {
+        "transform(input[i])"
+    };
+
+    Transform { source, call }
+}
+
 pub(crate) fn emit_function(graph: &Graph, root: NodeId, name: &str) -> String {
+    build_function(graph, root, name).0
+}
+
+fn build_function(graph: &Graph, root: NodeId, name: &str) -> (String, bool) {
+    let (body, uses_index) = emit_body(graph, root);
+    let arguments = collect_arguments(graph);
     let mut source = format!("fn {name}(");
 
-    for (position, (index, ty)) in collect_arguments(graph).into_iter().enumerate() {
+    for (position, (index, ty)) in arguments.iter().enumerate() {
         if position != 0 {
             source.push_str(", ");
         }
 
-        write!(source, "arg{index}: {}", emit_type(ty)).unwrap();
+        write!(source, "arg{index}: {}", emit_type(*ty)).unwrap();
+    }
+
+    if uses_index {
+        if !arguments.is_empty() {
+            source.push_str(", ");
+        }
+
+        source.push_str("index: u32");
     }
 
     let result = emit_type(graph.get_node(root).ty);
 
     writeln!(source, ") -> {result} {{").unwrap();
 
-    source.push_str(&emit_body(graph, root));
+    source.push_str(&body);
     source.push_str("}\n");
 
-    source
+    (source, uses_index)
 }
 
 #[cfg(test)]
@@ -175,6 +210,18 @@ mod tests {
             .unwrap_or_else(|err| panic!("{}", err.emit_to_string(&source)));
 
         source
+    }
+
+    #[test]
+    fn index_can_be_the_only_parameter() {
+        let graph = Graph::new();
+        let index = graph.index();
+
+        assert_snapshot!(validated_function(&graph, index.id(), "position"), @r"
+        fn position(index: u32) -> u32 {
+            return index;
+        }
+        ");
     }
 
     #[test]
@@ -278,8 +325,8 @@ mod tests {
             node: Node::Lit(Lit::I32(-7)),
         });
 
-        assert_eq!(emit_body(&graph, arg), "    return arg2;\n");
-        assert_eq!(emit_body(&graph, lit), "    return (-7i);\n");
+        assert_eq!(emit_body(&graph, arg).0, "    return arg2;\n");
+        assert_eq!(emit_body(&graph, lit).0, "    return (-7i);\n");
     }
 
     #[test]

@@ -47,6 +47,37 @@ impl<I: GpuType> Pipeline<I> {
 }
 
 impl<I: GpuType, O: Shape> Pipeline<I, O> {
+    /// pairs each value with its zero-based input position as a symbolic `u32`
+    /// note: the index is computed in the kernel and needs no extra buffer
+    ///
+    /// ```
+    /// use pleasant::{Gpu, Pipeline, Result};
+    ///
+    /// # fn main() -> Result<()> {
+    /// let gpu = Gpu::new()?;
+    /// let input = gpu.upload(&[10u32, 20, 30])?;
+    /// let pipeline = Pipeline::<u32>::new()
+    ///     .enumerate()
+    ///     .map(|(i, x)| i + x)
+    ///     .compile(&gpu)?;
+    ///
+    /// assert_eq!(pipeline.run(&input)?.readback()?, [10, 21, 32]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn enumerate(&self) -> Pipeline<I, (u32, O)>
+    where
+        O::Ids: Clone,
+    {
+        let index = self.graph.index().id();
+
+        Pipeline {
+            graph: Rc::clone(&self.graph),
+            roots: (index, self.roots.clone()),
+            marker: PhantomData,
+        }
+    }
+
     /// Runs the closure once. The result shares the graph and owns its roots,
     /// so the original pipeline can be reused or dropped.
     ///
@@ -74,13 +105,17 @@ impl<I: GpuType, O: Shape> Pipeline<I, O> {
 impl<I: GpuType, O: GpuType> Pipeline<I, O> {
     /// Emits a single scalar function after all intermediate shapes are consumed.
     pub fn function_wgsl(&self) -> String {
-        wgsl::emit_function(&self.graph, self.roots, "transform")
+        self.transform().source
+    }
+
+    pub(crate) fn transform(&self) -> wgsl::Transform {
+        wgsl::emit_transform(&self.graph, self.roots)
     }
 }
 
 impl<I: StorageType, O: StorageType> Pipeline<I, O> {
     pub(crate) fn kernel(&self) -> Kernel {
-        wgsl::emit_map::<I, O>(&self.graph, self.roots, 256)
+        wgsl::emit_map::<I, O>(self.transform(), 256)
     }
 
     /// compiles this computation on the given device without binding buffers
@@ -173,9 +208,53 @@ mod tests {
     }
 
     #[test]
+    fn enumerate_emits_one_index_for_nested_values() {
+        let pipeline = Pipeline::<u32>::new()
+            .map(|x| (x, [x, x]))
+            .enumerate()
+            .enumerate()
+            .map(|(j, (i, (x, [a, b])))| i + x + a + b + j);
+
+        assert_snapshot!(validated_shader(&pipeline), @r"
+        fn transform(arg0: u32, index: u32) -> u32 {
+            let v3 = index + arg0;
+            let v4 = v3 + arg0;
+            let v5 = v4 + arg0;
+            let v6 = v5 + index;
+            return v6;
+        }
+        ");
+
+        let source = validated_kernel(&pipeline);
+
+        assert!(source.contains("output[i] = transform(input[i], i);"));
+    }
+
+    #[test]
+    fn enumerate_omits_unused_indices_on_shared_graphs() {
+        let base = Pipeline::<f32>::new();
+        let original = base.wgsl();
+        let indexed = base.enumerate();
+
+        let positions = indexed.map(|(i, _)| i);
+        let values = indexed.map(|(_, x)| x);
+        let unrelated = base.map(|x| x + 1.0);
+
+        assert_snapshot!(validated_shader(&positions), @r"
+        fn transform(arg0: f32, index: u32) -> u32 {
+            return index;
+        }
+        ");
+
+        assert_eq!(validated_kernel(&values), original);
+        assert_eq!(base.wgsl(), original);
+        assert!(!validated_kernel(&unrelated).contains("index: u32"));
+    }
+
+    #[test]
     fn custom_workgroup_size_matches_metadata() {
         let pipeline = Pipeline::<i32>::new();
-        let kernel = wgsl::emit_map::<i32, i32>(&pipeline.graph, pipeline.roots, 64);
+        let kernel = wgsl::emit_map::<i32, i32>(pipeline.transform(), 64);
 
         assert_eq!(kernel.workgroup_size, 64);
         assert_eq!(kernel.items_per_thread, 1);

@@ -85,6 +85,7 @@ pub enum UnOp {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Node {
     Arg(u32),
+    Index,
     Lit(Lit),
     Unary {
         op: UnOp,
@@ -106,7 +107,7 @@ impl Node {
     /// visits operands in argument order, including repeated uses of the same node
     pub fn for_each_operand(self, mut visit: impl FnMut(NodeId)) {
         match self {
-            Self::Arg(_) | Self::Lit(_) => {}
+            Self::Arg(_) | Self::Index | Self::Lit(_) => {}
             Self::Unary { arg, .. } => visit(arg),
             Self::Binary { lhs, rhs, .. } => {
                 visit(lhs);
@@ -194,6 +195,10 @@ impl Graph {
         self.nodes.borrow().is_empty()
     }
 
+    pub fn index(&self) -> Expr<'_, u32> {
+        Expr::new(self, Node::Index)
+    }
+
     pub fn input<T: GpuType>(&self, index: u32) -> Expr<'_, T> {
         Expr::new(self, Node::Arg(index))
     }
@@ -202,6 +207,19 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_is_an_independent_unsigned_leaf() {
+        let graph = Graph::new();
+        let _input = graph.input::<i32>(0);
+        let index = graph.index();
+
+        let node = graph.get_node(index.id());
+
+        assert_eq!(node.ty, Type::U32);
+        assert_eq!(node.node, Node::Index);
+        assert_eq!(graph.reachable(index.id()), [false, true]);
+    }
 
     #[test]
     fn iter_preserves_insertion_order_and_initial_length() {

@@ -1,15 +1,11 @@
 use std::fmt::Write;
 
-use super::{emit_literal, emit_type};
-use crate::{
-    Reduction, StorageType,
-    compiled::Kernel,
-    reduction::{ReduceConfig, ReducePass},
-};
+use super::{Transform, emit_literal, emit_type};
+use crate::{Reduction, StorageType, compiled::Kernel, reduction::ReduceConfig};
 
 pub(crate) fn emit_reduce<I: StorageType, O: StorageType>(
     reduction: &Reduction<I, O>,
-    pass: ReducePass,
+    transform: Option<Transform>,
     config: ReduceConfig,
 ) -> Kernel {
     let ReduceConfig {
@@ -19,13 +15,9 @@ pub(crate) fn emit_reduce<I: StorageType, O: StorageType>(
 
     let block_size = config.block_size();
 
-    let (input_type, transform, value) = match pass {
-        ReducePass::Initial => (
-            I::TYPE,
-            format!("{}\n", reduction.transform_wgsl()),
-            "transform(input[i])",
-        ),
-        ReducePass::Partial => (O::TYPE, String::new(), "input[i]"),
+    let (input_type, transform, value) = match transform {
+        Some(function) => (I::TYPE, format!("{}\n", function.source), function.call),
+        None => (O::TYPE, String::new(), "input[i]"),
     };
 
     let input = emit_type(input_type);
@@ -116,6 +108,7 @@ fn emit_tree(source: &mut String, workgroup_size: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reduction::ReducePass;
     use crate::{Expr, Max, Min, Monoid, Pipeline, Sum, types::Type};
     use insta::assert_snapshot;
     use naga::valid::{Capabilities, ValidationFlags, Validator};

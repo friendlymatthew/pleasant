@@ -1,14 +1,12 @@
-use super::{emit_function, emit_type};
+use super::{Transform, emit_type};
 use crate::{
     StorageType,
     compiled::{Kernel, checked_block_size},
-    ir::{Graph, NodeId},
 };
 
 /// Generates a one-dimensional map over equally sized storage buffers.
 pub(crate) fn emit_map<I: StorageType, O: StorageType>(
-    graph: &Graph,
-    root: NodeId,
+    transform: Transform,
     workgroup_size: u32,
 ) -> Kernel {
     let items_per_thread = 1;
@@ -16,7 +14,10 @@ pub(crate) fn emit_map<I: StorageType, O: StorageType>(
 
     let input = emit_type(I::TYPE);
     let output = emit_type(O::TYPE);
-    let transform = emit_function(graph, root, "transform");
+    let Transform {
+        source: transform,
+        call,
+    } = transform;
 
     let source = format!(
         r#"@group(0) @binding(0)
@@ -34,7 +35,7 @@ fn main(
 ) {{
     let i = (group.y * grid.x + group.x) * {block_size}u + lane;
     if i < arrayLength(&input) {{
-        output[i] = transform(input[i]);
+        output[i] = {call};
     }}
 }}
 "#

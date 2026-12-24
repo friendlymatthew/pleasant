@@ -1,4 +1,4 @@
-use super::{emit_literal, emit_type};
+use super::{Transform, emit_literal, emit_type};
 use crate::{StorageType, compiled::Kernel, monoid::SymbolicMonoid, prefix_scan::PrefixScanKind};
 
 const WIDTH: u32 = 256;
@@ -6,7 +6,7 @@ const WIDTH: u32 = 256;
 pub(crate) fn emit_prefix_scan<I: StorageType, O: StorageType>(
     monoid: &SymbolicMonoid<O>,
     kind: PrefixScanKind,
-    transform: Option<String>,
+    transform: Option<Transform>,
 ) -> Kernel {
     let input = emit_type(I::TYPE);
     let output = emit_type(O::TYPE);
@@ -14,7 +14,7 @@ pub(crate) fn emit_prefix_scan<I: StorageType, O: StorageType>(
     let combine = monoid.combine_wgsl();
 
     let (transform, value) = match transform {
-        Some(function) => (format!("{function}\n"), "transform(input[i])"),
+        Some(function) => (format!("{}\n", function.source), function.call),
         None => (String::new(), "input[i]"),
     };
 
@@ -173,11 +173,8 @@ mod tests {
         let monoid = SymbolicMonoid::<i32>::new(Sum);
         let map = Pipeline::<u32>::new().map(|x| x.eq(123).select(1i32, -1i32));
 
-        let initial = emit_prefix_scan::<u32, i32>(
-            &monoid,
-            PrefixScanKind::Inclusive,
-            Some(map.function_wgsl()),
-        );
+        let initial =
+            emit_prefix_scan::<u32, i32>(&monoid, PrefixScanKind::Inclusive, Some(map.transform()));
         let totals = emit_prefix_scan::<i32, i32>(&monoid, PrefixScanKind::Exclusive, None);
         let propagate = emit_propagate(&monoid);
 

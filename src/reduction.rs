@@ -90,7 +90,12 @@ impl<I: StorageType, O: StorageType> Reduction<I, O> {
     }
 
     pub(crate) fn kernel(&self, pass: ReducePass, config: ReduceConfig) -> Kernel {
-        wgsl::emit_reduce(self, pass, config)
+        let transform = match pass {
+            ReducePass::Initial => Some(self.pipeline.transform()),
+            ReducePass::Partial => None,
+        };
+
+        wgsl::emit_reduce(self, transform, config)
     }
 
     pub fn compile(&self, gpu: &Gpu) -> Result<CompiledPipeline<I, O>> {
@@ -144,6 +149,33 @@ mod tests {
             .unwrap_or_else(|err| panic!("{}", err.emit_to_string(&source)));
 
         source
+    }
+
+    #[test]
+    fn enumerate_uses_the_element_index_in_the_initial_pass_only() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let values = (0..4099u32).map(|i| i % 13).collect::<Vec<_>>();
+        let input = gpu.upload(&values)?;
+
+        let reduction = Pipeline::<u32>::new()
+            .enumerate()
+            .map(|(i, x)| (i + 1) * x)
+            .reduce(Sum);
+
+        assert!(reduction.initial_wgsl().contains("transform(input[i], i)"));
+        assert!(!reduction.partial_wgsl().contains("transform"));
+        assert!(!reduction.combine_wgsl().contains("index"));
+
+        let result = reduction.compile(&gpu)?.run(&input)?.readback()?;
+        let expected = values
+            .iter()
+            .enumerate()
+            .map(|(i, x)| (i as u32 + 1) * x)
+            .sum::<u32>();
+
+        assert_eq!(result, [expected]);
+
+        Ok(())
     }
 
     #[test]

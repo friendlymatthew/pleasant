@@ -953,7 +953,10 @@ mod tests {
     fn large_map_spans_dispatch_rows() -> Result<()> {
         let gpu = Gpu::new()?;
 
-        let compiled = Pipeline::<u32>::new().map(|x| x + 1).compile(&gpu)?;
+        let compiled = Pipeline::<u32>::new()
+            .enumerate()
+            .map(|(i, x)| i + x + 1)
+            .compile(&gpu)?;
 
         let limit = gpu.device().limits().max_compute_workgroups_per_dimension;
         let n = (limit as usize + 1) * 256 + 1;
@@ -976,8 +979,13 @@ mod tests {
 
         let values = output.readback()?;
 
-        assert_eq!(values[n - 1], 42);
-        assert!(values[..n - 1].iter().all(|&v| v == 1));
+        assert_eq!(values[n - 1], n as u32 + 41);
+        assert!(
+            values[..n - 1]
+                .iter()
+                .enumerate()
+                .all(|(i, &v)| v == i as u32 + 1)
+        );
 
         Ok(())
     }

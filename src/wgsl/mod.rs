@@ -3,7 +3,7 @@ mod map;
 mod prefix_scan;
 mod reduce;
 
-pub(crate) use emit::emit_function;
+pub(crate) use emit::{Transform, emit_function, emit_transform};
 use emit::{emit_literal, emit_type};
 pub(crate) use map::emit_map;
 pub(crate) use prefix_scan::{emit_prefix_scan, emit_propagate};

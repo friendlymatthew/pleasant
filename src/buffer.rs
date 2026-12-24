@@ -82,7 +82,7 @@ impl<T: StorageType> Buffer<T> {
         Ok(())
     }
 
-    pub fn try_readback(&self) -> Result<Vec<T>> {
+    pub fn readback(&self) -> Result<Vec<T>> {
         if self.is_empty() {
             return Ok(Vec::new());
         }

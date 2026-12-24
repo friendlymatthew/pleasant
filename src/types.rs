@@ -1,3 +1,5 @@
+use crate::ir::Lit;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Type {
     Bool,
@@ -42,7 +44,19 @@ pub trait Signed: Numeric {}
 impl Signed for i32 {}
 impl Signed for f32 {}
 
-pub trait StorageType: GpuType + bytemuck::Pod {}
+/// A buffer element that can also be embedded as a shader literal.
+///
+/// ```no_run
+/// use pleasant::{CompiledPipeline, Gpu, Monoid, Pipeline, Result, StorageType};
+///
+/// fn compile<T: StorageType>(
+///     gpu: &Gpu,
+///     monoid: impl Monoid<T>,
+/// ) -> Result<CompiledPipeline<T, T>> {
+///     Pipeline::<T>::new().reduce(monoid).compile(gpu)
+/// }
+/// ```
+pub trait StorageType: GpuType + bytemuck::Pod + Into<Lit> {}
 
 impl StorageType for u32 {}
 impl StorageType for i32 {}

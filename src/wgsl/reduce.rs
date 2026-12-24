@@ -1,0 +1,414 @@
+use std::fmt::Write;
+
+use super::{emit_literal, emit_type};
+use crate::{
+    Reduction, StorageType,
+    compiled::Kernel,
+    reduction::{ReduceConfig, ReducePass},
+};
+
+pub(crate) fn emit_reduce<I: StorageType, O: StorageType>(
+    reduction: &Reduction<I, O>,
+    pass: ReducePass,
+    config: ReduceConfig,
+) -> Kernel {
+    let ReduceConfig {
+        workgroup_size,
+        items_per_thread,
+    } = config;
+
+    let block_size = config.block_size();
+
+    let (input_type, transform, value) = match pass {
+        ReducePass::Initial => (
+            I::TYPE,
+            format!("{}\n", reduction.transform_wgsl()),
+            "transform(input[i])",
+        ),
+        ReducePass::Partial => (O::TYPE, String::new(), "input[i]"),
+    };
+
+    let input = emit_type(input_type);
+    let output = emit_type(O::TYPE);
+    let identity = emit_literal(reduction.identity().into());
+    let combine = reduction.combine_wgsl();
+
+    let mut source = format!(
+        r#"@group(0) @binding(0)
+var<storage, read> input: array<{input}>;
+
+@group(0) @binding(1)
+var<storage, read_write> output: array<{output}>;
+
+var<workgroup> scratch: array<{output}, {workgroup_size}>;
+
+{transform}{combine}
+fn identity() -> {output} {{
+    return {identity};
+}}
+
+@compute @workgroup_size({workgroup_size})
+fn main(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(num_workgroups) grid: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {{
+    let block = group.y * grid.x + group.x;
+    let start = block * {block_size}u + lane * {items_per_thread}u;
+    let count = arrayLength(&input);
+    var acc = identity();
+
+    for (var offset = 0u; offset < {items_per_thread}u; offset++) {{
+        let i = start + offset;
+        if i < count {{
+            acc = combine(acc, {value});
+        }}
+    }}
+
+    scratch[lane] = acc;
+"#
+    );
+
+    emit_tree(&mut source, workgroup_size);
+
+    Kernel {
+        source,
+        inputs: vec![input_type],
+        outputs: vec![O::TYPE],
+        workgroup_size,
+        items_per_thread,
+    }
+}
+
+// at stride s, only multiples of 2*s write
+fn emit_tree(source: &mut String, workgroup_size: u32) {
+    let mut stride = 1;
+
+    while stride < workgroup_size / 2 {
+        let mask = 2 * stride - 1;
+
+        writeln!(
+            source,
+            r#"
+    workgroupBarrier();
+    if (lane & {mask}u) == 0u {{
+        scratch[lane] = combine(scratch[lane], scratch[lane + {stride}u]);
+    }}"#
+        )
+        .unwrap();
+
+        stride *= 2;
+    }
+
+    // Lane zero writes the last pair directly. Skip padding groups in a 2D grid.
+    writeln!(
+        source,
+        r#"
+    workgroupBarrier();
+    if lane == 0u && start < count {{
+        output[block] = combine(scratch[0], scratch[{stride}]);
+    }}
+}}"#
+    )
+    .unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Expr, Max, Min, Monoid, Pipeline, Sum, types::Type};
+    use insta::assert_snapshot;
+    use naga::valid::{Capabilities, ValidationFlags, Validator};
+
+    fn validate(source: &str, size: u32) {
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|err| panic!("{}", err.emit_to_string(source)));
+
+        Validator::new(ValidationFlags::all(), Capabilities::empty())
+            .validate(&module)
+            .unwrap_or_else(|err| panic!("{}", err.emit_to_string(source)));
+
+        let entry = &module.entry_points[0];
+
+        assert_eq!(entry.name, "main");
+        assert_eq!(entry.stage, naga::ShaderStage::Compute);
+        assert_eq!(entry.workgroup_size, [size, 1, 1]);
+    }
+
+    #[test]
+    fn initial_pass_fuses_maps_and_partial_pass_reduces_outputs() {
+        let reduction = Pipeline::<u32>::new()
+            .map(|x| x & 255)
+            .map(|x| x.eq(34).select(1.0f32, 0.0f32))
+            .reduce(Sum);
+
+        let config = ReduceConfig {
+            workgroup_size: 4,
+            items_per_thread: 2,
+        };
+        let initial = reduction.kernel(ReducePass::Initial, config);
+        let partial = reduction.kernel(ReducePass::Partial, config);
+
+        assert_eq!(initial.inputs, [Type::U32]);
+        assert_eq!(initial.outputs, [Type::F32]);
+        assert_eq!(partial.inputs, initial.outputs);
+        assert_eq!(partial.outputs, initial.outputs);
+
+        for kernel in [&initial, &partial] {
+            assert_eq!(kernel.workgroup_size, config.workgroup_size);
+            assert_eq!(kernel.items_per_thread, config.items_per_thread);
+            assert_eq!(kernel.block_size(), config.block_size());
+            validate(&kernel.source, config.workgroup_size);
+        }
+
+        assert_snapshot!(initial.source, @"
+        @group(0) @binding(0)
+        var<storage, read> input: array<u32>;
+
+        @group(0) @binding(1)
+        var<storage, read_write> output: array<f32>;
+
+        var<workgroup> scratch: array<f32, 4>;
+
+        fn transform(arg0: u32) -> f32 {
+            let v2 = arg0 & 255u;
+            let v4 = v2 == 34u;
+            let v7 = select(0.0f, 1.0f, v4);
+            return v7;
+        }
+
+        fn combine(arg0: f32, arg1: f32) -> f32 {
+            let v2 = arg0 + arg1;
+            return v2;
+        }
+
+        fn identity() -> f32 {
+            return 0.0f;
+        }
+
+        @compute @workgroup_size(4)
+        fn main(
+            @builtin(workgroup_id) group: vec3<u32>,
+            @builtin(num_workgroups) grid: vec3<u32>,
+            @builtin(local_invocation_index) lane: u32,
+        ) {
+            let block = group.y * grid.x + group.x;
+            let start = block * 8u + lane * 2u;
+            let count = arrayLength(&input);
+            var acc = identity();
+
+            for (var offset = 0u; offset < 2u; offset++) {
+                let i = start + offset;
+                if i < count {
+                    acc = combine(acc, transform(input[i]));
+                }
+            }
+
+            scratch[lane] = acc;
+
+            workgroupBarrier();
+            if (lane & 1u) == 0u {
+                scratch[lane] = combine(scratch[lane], scratch[lane + 1u]);
+            }
+
+            workgroupBarrier();
+            if lane == 0u && start < count {
+                output[block] = combine(scratch[0], scratch[2]);
+            }
+        }
+        ");
+
+        assert_snapshot!(partial.source, @"
+        @group(0) @binding(0)
+        var<storage, read> input: array<f32>;
+
+        @group(0) @binding(1)
+        var<storage, read_write> output: array<f32>;
+
+        var<workgroup> scratch: array<f32, 4>;
+
+        fn combine(arg0: f32, arg1: f32) -> f32 {
+            let v2 = arg0 + arg1;
+            return v2;
+        }
+
+        fn identity() -> f32 {
+            return 0.0f;
+        }
+
+        @compute @workgroup_size(4)
+        fn main(
+            @builtin(workgroup_id) group: vec3<u32>,
+            @builtin(num_workgroups) grid: vec3<u32>,
+            @builtin(local_invocation_index) lane: u32,
+        ) {
+            let block = group.y * grid.x + group.x;
+            let start = block * 8u + lane * 2u;
+            let count = arrayLength(&input);
+            var acc = identity();
+
+            for (var offset = 0u; offset < 2u; offset++) {
+                let i = start + offset;
+                if i < count {
+                    acc = combine(acc, input[i]);
+                }
+            }
+
+            scratch[lane] = acc;
+
+            workgroupBarrier();
+            if (lane & 1u) == 0u {
+                scratch[lane] = combine(scratch[lane], scratch[lane + 1u]);
+            }
+
+            workgroupBarrier();
+            if lane == 0u && start < count {
+                output[block] = combine(scratch[0], scratch[2]);
+            }
+        }
+        ");
+    }
+
+    #[test]
+    fn ordered_tree_for_custom_monoid() {
+        struct FirstNonzero;
+
+        impl Monoid<u32> for FirstNonzero {
+            fn identity(&self) -> u32 {
+                0
+            }
+
+            fn combine<'a>(&self, lhs: Expr<'a, u32>, rhs: Expr<'a, u32>) -> Expr<'a, u32> {
+                lhs.eq(0).select(rhs, lhs)
+            }
+        }
+
+        let reduction = Pipeline::<u32>::new().reduce(FirstNonzero);
+        let config = ReduceConfig {
+            workgroup_size: 8,
+            items_per_thread: 1,
+        };
+
+        let kernel = reduction.kernel(ReducePass::Initial, config);
+
+        validate(&kernel.source, config.workgroup_size);
+        assert_snapshot!(kernel.source, @"
+        @group(0) @binding(0)
+        var<storage, read> input: array<u32>;
+
+        @group(0) @binding(1)
+        var<storage, read_write> output: array<u32>;
+
+        var<workgroup> scratch: array<u32, 8>;
+
+        fn transform(arg0: u32) -> u32 {
+            return arg0;
+        }
+
+        fn combine(arg0: u32, arg1: u32) -> u32 {
+            let v3 = arg0 == 0u;
+            let v4 = select(arg0, arg1, v3);
+            return v4;
+        }
+
+        fn identity() -> u32 {
+            return 0u;
+        }
+
+        @compute @workgroup_size(8)
+        fn main(
+            @builtin(workgroup_id) group: vec3<u32>,
+            @builtin(num_workgroups) grid: vec3<u32>,
+            @builtin(local_invocation_index) lane: u32,
+        ) {
+            let block = group.y * grid.x + group.x;
+            let start = block * 8u + lane * 1u;
+            let count = arrayLength(&input);
+            var acc = identity();
+
+            for (var offset = 0u; offset < 1u; offset++) {
+                let i = start + offset;
+                if i < count {
+                    acc = combine(acc, transform(input[i]));
+                }
+            }
+
+            scratch[lane] = acc;
+
+            workgroupBarrier();
+            if (lane & 1u) == 0u {
+                scratch[lane] = combine(scratch[lane], scratch[lane + 1u]);
+            }
+
+            workgroupBarrier();
+            if (lane & 3u) == 0u {
+                scratch[lane] = combine(scratch[lane], scratch[lane + 2u]);
+            }
+
+            workgroupBarrier();
+            if lane == 0u && start < count {
+                output[block] = combine(scratch[0], scratch[4]);
+            }
+        }
+        ");
+    }
+
+    #[test]
+    fn default_passes_use_one_barrier_per_tree_level() {
+        let reduction = Pipeline::<i32>::new().reduce(Max);
+
+        for source in [reduction.initial_wgsl(), reduction.partial_wgsl()] {
+            validate(&source, 256);
+
+            assert!(source.contains("block * 1024u + lane * 4u"));
+            assert_eq!(source.matches("workgroupBarrier();").count(), 8);
+            assert!(source.contains("combine(scratch[0], scratch[128])"));
+        }
+    }
+
+    #[test]
+    fn floating_point_extrema_and_smallest_tree() {
+        let config = ReduceConfig {
+            workgroup_size: 2,
+            items_per_thread: 3,
+        };
+
+        for reduction in [
+            Pipeline::<f32>::new().reduce(Min),
+            Pipeline::<f32>::new().reduce(Max),
+        ] {
+            let kernel = reduction.kernel(ReducePass::Partial, config);
+
+            validate(&kernel.source, 2);
+
+            assert_eq!(kernel.source.matches("workgroupBarrier();").count(), 1);
+            assert!(kernel.source.contains("combine(scratch[0], scratch[1])"));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "power of two")]
+    fn rejects_incomplete_tree() {
+        let config = ReduceConfig {
+            workgroup_size: 6,
+            items_per_thread: 1,
+        };
+
+        Pipeline::<u32>::new()
+            .reduce(Sum)
+            .kernel(ReducePass::Initial, config);
+    }
+
+    #[test]
+    #[should_panic(expected = "items per thread must be positive")]
+    fn rejects_empty_lane() {
+        let config = ReduceConfig {
+            items_per_thread: 0,
+            ..Default::default()
+        };
+
+        Pipeline::<u32>::new()
+            .reduce(Sum)
+            .kernel(ReducePass::Initial, config);
+    }
+}

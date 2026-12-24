@@ -1,8 +1,10 @@
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, ensure};
 use std::marker::PhantomData;
 
 use crate::{
-    Buffer, ExecutionPlan, Gpu, Result, StorageType, execution::linear_grid, gpu::capture_errors,
+    Buffer, ExecutionPlan, Gpu, Result, StorageType,
+    execution::{Dispatch, linear_grid},
+    gpu::capture_errors,
     types::Type,
 };
 
@@ -12,42 +14,52 @@ pub(crate) struct Kernel {
     pub inputs: Vec<Type>,
     pub outputs: Vec<Type>,
     pub workgroup_size: u32,
+    pub items_per_thread: u32,
+}
+
+pub(crate) fn checked_block_size(workgroup_size: u32, items_per_thread: u32) -> u32 {
+    assert!(workgroup_size > 0, "workgroup size must be positive");
+    assert!(items_per_thread > 0, "items per thread must be positive");
+
+    workgroup_size
+        .checked_mul(items_per_thread)
+        .expect("block size exceeds u32")
+}
+
+impl Kernel {
+    pub(crate) fn block_size(&self) -> u32 {
+        checked_block_size(self.workgroup_size, self.items_per_thread)
+    }
 }
 
 #[derive(Debug)]
-pub(crate) struct CompiledKernel {
-    pub(crate) pipeline: wgpu::ComputePipeline,
-    pub(crate) kernel: Kernel,
+struct CompiledKernel {
+    pipeline: wgpu::ComputePipeline,
+    kernel: Kernel,
 }
 
 impl CompiledKernel {
-    fn prepare_map<I: StorageType, O: StorageType>(
+    fn prepare_dispatch<I: StorageType, O: StorageType>(
         &self,
         gpu: &Gpu,
         input: &Buffer<I>,
         output: &Buffer<O>,
-    ) -> Result<ExecutionPlan> {
+    ) -> Result<Dispatch> {
         ensure!(
             self.kernel.inputs == [I::TYPE] && self.kernel.outputs == [O::TYPE],
-            "map kernel types do not match the input and output buffers"
+            "kernel types do not match the input and output buffers"
         );
-
-        let mut plan = ExecutionPlan::new(gpu);
-
-        if input.is_empty() {
-            return Ok(plan);
-        }
 
         let device = gpu.device();
         let grid = linear_grid(
             input.len(),
-            self.kernel.workgroup_size,
+            self.kernel.block_size(),
             device.limits().max_compute_workgroups_per_dimension,
         )?;
 
         let bindings = capture_errors(device, || {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("pleasant map"),
+                label: Some("pleasant dispatch"),
                 layout: &self.pipeline.get_bind_group_layout(0),
                 entries: &[
                     wgpu::BindGroupEntry {
@@ -61,19 +73,19 @@ impl CompiledKernel {
                 ],
             })
         })
-        .context("failed to create the map bind group")?;
+        .context("failed to create the dispatch bind group")?;
 
-        plan.push(&self.pipeline, bindings, grid);
-
-        Ok(plan)
+        Ok(Dispatch {
+            pipeline: self.pipeline.clone(),
+            bindings,
+            workgroups: grid,
+        })
     }
 
-    fn compile(device: &wgpu::Device, kernel: Kernel, index: usize) -> Result<Self> {
-        let label = format!("pleasant kernel {index}");
-
+    fn compile(device: &wgpu::Device, kernel: Kernel, label: &str) -> Result<Self> {
         let module = capture_errors(device, || {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(&label),
+                label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(kernel.source.as_str().into()),
             })
         })
@@ -81,7 +93,7 @@ impl CompiledKernel {
 
         let pipeline = capture_errors(device, || {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(&label),
+                label: Some(label),
                 layout: None,
                 module: &module,
                 entry_point: Some("main"),
@@ -96,30 +108,143 @@ impl CompiledKernel {
 }
 
 #[derive(Debug)]
+enum CompiledOperation<O> {
+    Map {
+        kernel: CompiledKernel,
+    },
+    Reduce {
+        initial: CompiledKernel,
+        partial: CompiledKernel,
+        identity: O,
+    },
+}
+
+impl<O: StorageType> CompiledOperation<O> {
+    fn output_len(&self, input_len: usize) -> usize {
+        match self {
+            Self::Map { .. } => input_len,
+            Self::Reduce { .. } => 1,
+        }
+    }
+
+    fn prepare<I: StorageType>(
+        &self,
+        gpu: &Gpu,
+        input: &Buffer<I>,
+        output: &Buffer<O>,
+    ) -> Result<ExecutionPlan> {
+        match self {
+            Self::Map { kernel } => prepare_map(gpu, input, output, kernel),
+            Self::Reduce {
+                initial,
+                partial,
+                identity,
+            } => prepare_reduce(gpu, input, output, initial, partial, *identity),
+        }
+    }
+}
+
+fn prepare_map<I: StorageType, O: StorageType>(
+    gpu: &Gpu,
+    input: &Buffer<I>,
+    output: &Buffer<O>,
+    kernel: &CompiledKernel,
+) -> Result<ExecutionPlan> {
+    let mut dispatches = Vec::new();
+
+    if !input.is_empty() {
+        dispatches.push(kernel.prepare_dispatch(gpu, input, output)?);
+    }
+
+    Ok(ExecutionPlan::compute(gpu, dispatches))
+}
+
+fn prepare_reduce<I: StorageType, O: StorageType>(
+    gpu: &Gpu,
+    input: &Buffer<I>,
+    output: &Buffer<O>,
+    initial: &CompiledKernel,
+    partial: &CompiledKernel,
+    identity: O,
+) -> Result<ExecutionPlan> {
+    if input.is_empty() {
+        return ExecutionPlan::copy_identity(gpu, identity, output);
+    }
+
+    let mut dispatches = Vec::new();
+    let mut previous: Option<Buffer<O>> = None;
+
+    loop {
+        let (pass, len) = match &previous {
+            None => (initial, input.len()),
+            Some(buffer) => (partial, buffer.len()),
+        };
+
+        let groups = len.div_ceil(pass.kernel.block_size() as usize);
+
+        let temporary = if groups > 1 {
+            Some(gpu.allocate::<O>(groups)?)
+        } else {
+            None
+        };
+
+        let destination = temporary.as_ref().unwrap_or(output);
+
+        let dispatch = match &previous {
+            None => pass.prepare_dispatch(gpu, input, destination)?,
+            Some(buffer) => pass.prepare_dispatch(gpu, buffer, destination)?,
+        };
+
+        dispatches.push(dispatch);
+
+        if groups == 1 {
+            break;
+        }
+
+        previous = temporary;
+    }
+
+    Ok(ExecutionPlan::compute(gpu, dispatches))
+}
+
+#[derive(Debug)]
 pub struct CompiledPipeline<I: StorageType, O: StorageType> {
-    pub(crate) gpu: Gpu,
-    pub(crate) kernels: Vec<CompiledKernel>,
-    marker: PhantomData<(I, O)>,
+    gpu: Gpu,
+    operation: CompiledOperation<O>,
+    marker: PhantomData<I>,
 }
 
 impl<I: StorageType, O: StorageType> CompiledPipeline<I, O> {
-    pub(crate) fn new(gpu: &Gpu, kernels: Vec<Kernel>) -> Result<Self> {
-        assert!(
-            !kernels.is_empty(),
-            "a compiled pipeline requires at least one kernel"
-        );
-
-        let kernels = kernels
-            .into_iter()
-            .enumerate()
-            .map(|(index, kernel)| CompiledKernel::compile(gpu.device(), kernel, index))
-            .collect::<Result<_>>()?;
-
-        Ok(Self {
+    fn new(gpu: &Gpu, operation: CompiledOperation<O>) -> Self {
+        Self {
             gpu: gpu.clone(),
-            kernels,
+            operation,
             marker: PhantomData,
-        })
+        }
+    }
+
+    pub(crate) fn compile_map(gpu: &Gpu, kernel: Kernel) -> Result<Self> {
+        let kernel = CompiledKernel::compile(gpu.device(), kernel, "pleasant map")?;
+
+        Ok(Self::new(gpu, CompiledOperation::Map { kernel }))
+    }
+
+    pub(crate) fn compile_reduction(
+        gpu: &Gpu,
+        initial: Kernel,
+        partial: Kernel,
+        identity: O,
+    ) -> Result<Self> {
+        let initial = CompiledKernel::compile(gpu.device(), initial, "pleasant initial reduction")?;
+        let partial = CompiledKernel::compile(gpu.device(), partial, "pleasant partial reduction")?;
+
+        let operation = CompiledOperation::Reduce {
+            initial,
+            partial,
+            identity,
+        };
+
+        Ok(Self::new(gpu, operation))
     }
 
     /// allocate an output buffer and submit the work. readback is explicit
@@ -127,68 +252,68 @@ impl<I: StorageType, O: StorageType> CompiledPipeline<I, O> {
     /// ```
     /// use pleasant::{Gpu, Pipeline, Result};
     /// fn main() -> Result<()> {
-    ///     let gpu = Gpu::try_new()?;
+    ///     let gpu = Gpu::new()?;
     ///     let input = gpu.upload(&[1u32, 2, 3, 4])?;
     ///
     ///     let double = Pipeline::<u32>::new().map(|x| x * 2).compile(&gpu)?;
     ///
-    ///     let output = double.try_run(&input)?;
+    ///     let output = double.run(&input)?;
     ///
-    ///     assert_eq!(output.try_readback()?, [2, 4, 6, 8]);
+    ///     assert_eq!(output.readback()?, [2, 4, 6, 8]);
     ///
     ///     Ok(())
     /// }
     /// ```
-    pub fn try_run(&self, input: &Buffer<I>) -> Result<Buffer<O>> {
+    pub fn run(&self, input: &Buffer<I>) -> Result<Buffer<O>> {
         ensure!(
             input.belongs_to(&self.gpu),
             "input and pipeline belong to different GPU devices"
         );
 
-        let output = self.gpu.allocate(input.len())?;
+        let output = self.gpu.allocate(self.operation.output_len(input.len()))?;
 
-        self.try_run_into(input, &output)?;
+        self.run_into(input, &output)?;
 
         Ok(output)
     }
 
     /// submit work into a caller provided buffer without waiting for completion
-    pub fn try_run_into(&self, input: &Buffer<I>, output: &Buffer<O>) -> Result<()> {
+    pub fn run_into(&self, input: &Buffer<I>, output: &Buffer<O>) -> Result<()> {
         self.prepare(input, output)?.run()
     }
 
-    /// bind distinct, equal length buffers on this device for repeated execution
     pub fn prepare(&self, input: &Buffer<I>, output: &Buffer<O>) -> Result<ExecutionPlan> {
         ensure!(
             input.belongs_to(&self.gpu) && output.belongs_to(&self.gpu),
             "buffer and pipeline belong to different GPU devices"
         );
 
+        let expected = self.operation.output_len(input.len());
+
         ensure!(
-            input.len() == output.len(),
-            "expected {} output elements, received {}",
-            input.len(),
+            expected == output.len(),
+            "expected {expected} output elements, received {}",
             output.len()
         );
 
         ensure!(
             input.raw() != output.raw(),
-            "a map requires distinct input and output buffers"
+            "a pipeline requires distinct input and output buffers"
         );
 
-        let [compiled] = self.kernels.as_slice() else {
-            bail!(
-                "expected a single map kernel, received {}",
-                self.kernels.len()
-            );
-        };
-
-        compiled.prepare_map(&self.gpu, input, output)
+        self.operation.prepare(&self.gpu, input, output)
     }
 
     pub fn wgsl(&self) -> impl ExactSizeIterator<Item = &str> {
-        self.kernels
-            .iter()
+        let kernels = match &self.operation {
+            CompiledOperation::Map { kernel } => vec![kernel],
+            CompiledOperation::Reduce {
+                initial, partial, ..
+            } => vec![initial, partial],
+        };
+
+        kernels
+            .into_iter()
             .map(|compiled| compiled.kernel.source.as_str())
     }
 }
@@ -196,26 +321,379 @@ impl<I: StorageType, O: StorageType> CompiledPipeline<I, O> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Pipeline;
+    use crate::reduction::ReduceConfig;
+    use crate::{BitAnd, BitOr, BitXor, Expr, Max, Min, Monoid, Pipeline, Product, Sum};
+
+    #[test]
+    #[should_panic(expected = "workgroup size must be positive")]
+    fn rejects_empty_workgroups() {
+        checked_block_size(0, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "block size exceeds u32")]
+    fn rejects_overflowing_blocks() {
+        checked_block_size(1 << 31, 2);
+    }
+
+    #[test]
+    fn compiles_type_changing_maps_only_in_the_initial_pass() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let reduction = Pipeline::<u32>::new()
+            .map(|x| x & 255)
+            .map(|x| x.eq(34).select(2.0f32, 1.0f32))
+            .reduce(Product);
+
+        let compiled = reduction.compile(&gpu)?;
+        let mut sources = compiled.wgsl();
+
+        assert_eq!(sources.len(), 2);
+
+        let initial = sources.next().unwrap();
+        let partial = sources.next().unwrap();
+
+        assert_eq!(initial, reduction.initial_wgsl());
+        assert_eq!(partial, reduction.partial_wgsl());
+        assert!(initial.contains("transform(input[i])"));
+        assert!(!partial.contains("transform"));
+
+        let CompiledOperation::Reduce {
+            initial,
+            partial,
+            identity,
+        } = &compiled.operation
+        else {
+            panic!("expected a compiled reduction");
+        };
+
+        assert_eq!(initial.kernel.inputs, [Type::U32]);
+        assert_eq!(initial.kernel.outputs, [Type::F32]);
+        assert_eq!(partial.kernel.inputs, initial.kernel.outputs);
+        assert_eq!(partial.kernel.outputs, initial.kernel.outputs);
+
+        assert_eq!(initial.kernel.block_size(), 1024);
+        assert_eq!(partial.kernel.block_size(), 1024);
+        assert_eq!(*identity, 1.0);
+
+        let mut values = vec![0u32; 2051];
+        values[0] = 34;
+        values[1024] = 290;
+        values[2050] = 34;
+
+        let output = compiled.run(&gpu.upload(&values)?)?;
+
+        assert_eq!(output.readback()?, [8.0]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn each_reduction_pass_uses_its_own_block_size() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let reduction = Pipeline::<u32>::new().map(|x| x + 1).reduce(Sum);
+
+        let initial = ReduceConfig {
+            workgroup_size: 4,
+            items_per_thread: 4,
+        };
+        let partial = ReduceConfig {
+            items_per_thread: 1,
+            ..initial
+        };
+
+        let compiled = reduction.compile_with_configs(&gpu, initial, partial)?;
+
+        let input = gpu.upload(&[1u32; 65])?;
+        let output = gpu.allocate::<u32>(1)?;
+        let plan = compiled.prepare(&input, &output)?;
+
+        // The initial pass consumes 16 inputs per group, then each group reduces four.
+        // 65 -> 5 -> 2 -> 1
+        assert_eq!(plan.dispatch_count(), 3);
+
+        plan.run()?;
+
+        assert_eq!(output.readback()?, [130]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn compiles_custom_monoid_with_nondefault_config() -> Result<()> {
+        struct FirstNonzero;
+
+        impl Monoid<u32> for FirstNonzero {
+            fn identity(&self) -> u32 {
+                0
+            }
+
+            fn combine<'a>(&self, lhs: Expr<'a, u32>, rhs: Expr<'a, u32>) -> Expr<'a, u32> {
+                lhs.eq(0).select(rhs, lhs)
+            }
+        }
+
+        let gpu = Gpu::new()?;
+        let reduction = Pipeline::<u32>::new().reduce(FirstNonzero);
+        let config = ReduceConfig {
+            workgroup_size: 64,
+            items_per_thread: 2,
+        };
+
+        let compiled = reduction.compile_with_configs(&gpu, config, config)?;
+
+        for source in compiled.wgsl() {
+            assert!(source.contains("select(arg0, arg1,"));
+            assert!(source.contains("@workgroup_size(64)"));
+            assert!(source.contains("block * 128u + lane * 2u"));
+        }
+
+        let CompiledOperation::Reduce {
+            initial,
+            partial,
+            identity,
+        } = &compiled.operation
+        else {
+            panic!("expected a compiled reduction");
+        };
+
+        assert_eq!(initial.kernel.block_size(), 128);
+        assert_eq!(partial.kernel.block_size(), 128);
+        assert_eq!(*identity, 0);
+
+        let mut values = vec![0u32; 128 * 128 + 1];
+        values[129] = 7;
+        values[130] = 8;
+        values[256] = 9;
+        values[128 * 128] = 10;
+
+        let input = gpu.upload(&values)?;
+        let output = gpu.allocate(1)?;
+        let plan = compiled.prepare(&input, &output)?;
+
+        assert_eq!(plan.dispatch_count(), 3);
+
+        plan.run()?;
+
+        assert_eq!(output.readback()?, [7]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn built_in_reductions_match_cpu_results() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = gpu.upload(&[7i32, 3, -2, 6])?;
+        let pipeline = Pipeline::<i32>::new();
+
+        for (reduction, expected) in [
+            (pipeline.reduce(Sum), 14),
+            (pipeline.reduce(Product), -252),
+            (pipeline.reduce(Min), -2),
+            (pipeline.reduce(Max), 7),
+            (pipeline.reduce(BitAnd), 7 & 3 & -2 & 6),
+            (pipeline.reduce(BitOr), 7 | 3 | -2 | 6),
+            (pipeline.reduce(BitXor), 7 ^ 3 ^ -2 ^ 6),
+        ] {
+            let compiled = reduction.compile(&gpu)?;
+            let output = compiled.run(&input)?;
+
+            assert_eq!(output.len(), 1);
+            assert_eq!(output.readback()?, [expected]);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn fused_sum_at_block_boundaries() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let compiled = Pipeline::<u32>::new()
+            .map(|x| x + 1)
+            .map(|x| x * 2)
+            .reduce(Sum)
+            .compile(&gpu)?;
+
+        let block = ReduceConfig::default().block_size() as usize;
+
+        for (len, passes) in [
+            (0, 0),
+            (1, 1),
+            (block - 1, 1),
+            (block, 1),
+            (block + 1, 2),
+            (block * block, 2),
+            (block * block + 1, 3),
+        ] {
+            let values = (0..len).map(|i| (i % 31) as u32).collect::<Vec<_>>();
+            let expected = values.iter().map(|x| (x + 1) * 2).sum::<u32>();
+
+            let input = gpu.upload(&values)?;
+            let output = gpu.upload(&[u32::MAX])?;
+            let plan = compiled.prepare(&input, &output)?;
+
+            assert_eq!(plan.dispatch_count(), passes, "length {len}");
+
+            plan.run()?;
+
+            assert_eq!(output.readback()?, [expected], "length {len}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn reduction_spans_multiple_dispatch_rows() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let config = ReduceConfig {
+            workgroup_size: 4,
+            items_per_thread: 1,
+        };
+
+        let limit = gpu.device().limits().max_compute_workgroups_per_dimension as usize;
+        let len = (limit + 1) * config.block_size() as usize + 1;
+        let input = gpu.upload(&vec![1u32; len])?;
+
+        let reduction = Pipeline::<u32>::new().reduce(Sum);
+        let compiled = reduction.compile_with_configs(&gpu, config, config)?;
+        let output = compiled.run(&input)?;
+
+        assert_eq!(output.readback()?, [len as u32]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn empty_reduction_encodes_identity_on_every_run() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = gpu.allocate::<u32>(0)?;
+        let output = gpu.upload(&[42.0f32])?;
+
+        let plan = Pipeline::<u32>::new()
+            .map(|x| x.eq(0).select(9.0f32, 2.0f32))
+            .reduce(Product)
+            .compile(&gpu)?
+            .prepare(&input, &output)?;
+
+        assert_eq!(plan.dispatch_count(), 0);
+        assert_eq!(output.readback()?, [42.0]);
+
+        plan.run()?;
+
+        assert_eq!(output.readback()?, [1.0]);
+
+        output.write(&[99.0])?;
+
+        let double = Pipeline::<f32>::new().map(|x| x * 2.0).compile(&gpu)?;
+        let result = gpu.allocate(1)?;
+        let next = double.prepare(&output, &result)?;
+
+        gpu.submit(|encoder| {
+            plan.encode(encoder);
+            next.encode(encoder);
+        })?;
+
+        assert_eq!(result.readback()?, [2.0]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn reusable_reduction_keeps_intermediates_alive() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = gpu.upload(&vec![2i32; 2049])?;
+        let output = gpu.allocate(1)?;
+
+        let plan = Pipeline::<i32>::new()
+            .reduce(Sum)
+            .compile(&gpu)?
+            .prepare(&input, &output)?;
+
+        plan.run()?;
+
+        assert_eq!(output.readback()?, [4098]);
+
+        input.write(&vec![-3; 2049])?;
+
+        gpu.submit(|encoder| plan.encode(encoder))?;
+
+        assert_eq!(output.readback()?, [-6147]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn reduction_validates_caller_provided_buffers() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = gpu.upload(&[1u32, 2, 3])?;
+        let output = gpu.allocate(1)?;
+        let compiled = Pipeline::<u32>::new().reduce(Sum).compile(&gpu)?;
+
+        compiled.run_into(&input, &output)?;
+
+        assert_eq!(output.readback()?, [6]);
+
+        for len in [0, 3] {
+            let wrong = gpu.allocate(len)?;
+            let error = compiled.prepare(&input, &wrong).unwrap_err();
+
+            assert!(error.to_string().contains("expected 1 output"));
+        }
+
+        let foreign = Gpu::new()?.allocate(1)?;
+
+        assert!(
+            compiled
+                .prepare(&input, &foreign)
+                .unwrap_err()
+                .to_string()
+                .contains("different GPU devices")
+        );
+        assert!(
+            compiled
+                .prepare(&output, &output)
+                .unwrap_err()
+                .to_string()
+                .contains("distinct input and output")
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn floating_point_extrema_preserve_the_identity() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let empty = gpu.allocate::<f32>(0)?;
+        let pipeline = Pipeline::<f32>::new();
+
+        for (reduction, value) in [(pipeline.reduce(Min), 3.0), (pipeline.reduce(Max), -3.0)] {
+            let compiled = reduction.compile(&gpu)?;
+            let input = gpu.upload(&[value, value * 2.0])?;
+
+            assert_eq!(compiled.run(&empty)?.readback()?, [reduction.identity()]);
+            assert_eq!(compiled.run(&input)?.readback()?, [value]);
+        }
+
+        Ok(())
+    }
 
     #[test]
     fn simple_map() -> Result<()> {
-        let gpu = Gpu::try_new()?;
+        let gpu = Gpu::new()?;
         let input = gpu.upload(&[1u32, 2, 3, 4])?;
 
         let double = Pipeline::<u32>::new().map(|x| x * 2).compile(&gpu)?;
 
-        let output = double.try_run(&input)?;
+        let output = double.run(&input)?;
 
-        assert_eq!(output.try_readback()?, [2, 4, 6, 8]);
-        assert_eq!(input.try_readback()?, [1, 2, 3, 4]);
+        assert_eq!(output.readback()?, [2, 4, 6, 8]);
+        assert_eq!(input.readback()?, [1, 2, 3, 4]);
 
         Ok(())
     }
 
     #[test]
     fn fused_map_handles_empty_and_partial_workgroups() -> Result<()> {
-        let gpu = Gpu::try_new()?;
+        let gpu = Gpu::new()?;
 
         let compiled = Pipeline::<u32>::new()
             .map(|x| x & 255)
@@ -236,7 +714,7 @@ mod tests {
 
             let expected = values.iter().map(|x| (x & 255) * 4 + 1).collect::<Vec<_>>();
 
-            assert_eq!(output.try_readback()?, expected);
+            assert_eq!(output.readback()?, expected);
         }
 
         Ok(())
@@ -244,7 +722,7 @@ mod tests {
 
     #[test]
     fn run_into_classifies_bytes_with_float_output() -> Result<()> {
-        let gpu = Gpu::try_new()?;
+        let gpu = Gpu::new()?;
         let input = gpu.upload(&[34u32, 92, 65, 0, 34])?;
         let output = gpu.allocate::<f32>(input.len())?;
 
@@ -253,16 +731,16 @@ mod tests {
             .map(|([quote, escape], _)| quote.select(1.0f32, escape.select(2.0f32, 0.0)))
             .compile(&gpu)?;
 
-        classify.try_run_into(&input, &output)?;
+        classify.run_into(&input, &output)?;
 
-        assert_eq!(output.try_readback()?, [1.0, 2.0, 0.0, 0.0, 1.0]);
+        assert_eq!(output.readback()?, [1.0, 2.0, 0.0, 0.0, 1.0]);
 
         Ok(())
     }
 
     #[test]
     fn reusable_plan_outlives_compiled_pipeline() -> Result<()> {
-        let gpu = Gpu::try_new()?;
+        let gpu = Gpu::new()?;
         let input = gpu.upload(&[1i32, 2, 3])?;
         let output = gpu.allocate(3)?;
 
@@ -273,29 +751,29 @@ mod tests {
 
         plan.run()?;
 
-        assert_eq!(output.try_readback()?, [-1, -2, -3]);
+        assert_eq!(output.readback()?, [-1, -2, -3]);
 
         input.write(&[-4, 5, -6])?;
         plan.run()?;
 
-        assert_eq!(output.try_readback()?, [4, -5, 6]);
+        assert_eq!(output.readback()?, [4, -5, 6]);
 
         Ok(())
     }
 
     #[test]
     fn chain_gpu_buffers_and_batch_plans() -> Result<()> {
-        let gpu = Gpu::try_new()?;
+        let gpu = Gpu::new()?;
         let input = gpu.upload(&[1u32, 2, 3, 4])?;
 
         let double = Pipeline::<u32>::new().map(|x| x * 2).compile(&gpu)?;
         let square = Pipeline::<u32>::new().map(|x| x * x).compile(&gpu)?;
 
-        let intermediate = double.try_run(&input)?;
+        let intermediate = double.run(&input)?;
 
-        let output = square.try_run(&intermediate)?;
+        let output = square.run(&intermediate)?;
 
-        assert_eq!(output.try_readback()?, [4, 16, 36, 64]);
+        assert_eq!(output.readback()?, [4, 16, 36, 64]);
 
         let first = double.prepare(&input, &intermediate)?;
         let second = square.prepare(&intermediate, &output)?;
@@ -307,20 +785,20 @@ mod tests {
             second.encode(encoder);
         })?;
 
-        assert_eq!(output.try_readback()?, [100, 144, 196, 256]);
+        assert_eq!(output.readback()?, [100, 144, 196, 256]);
 
         Ok(())
     }
 
     #[test]
     fn rejects_invalid_buffers() -> Result<()> {
-        let gpu = Gpu::try_new()?;
+        let gpu = Gpu::new()?;
 
         let compiled = Pipeline::<u32>::new().compile(&gpu)?;
 
         let input = gpu.allocate(3)?;
 
-        let other = Gpu::try_new()?.allocate(3)?;
+        let other = Gpu::new()?.allocate(3)?;
         let short = gpu.allocate(2)?;
 
         assert!(
@@ -349,7 +827,7 @@ mod tests {
 
         assert!(
             compiled
-                .try_run(&other)
+                .run(&other)
                 .unwrap_err()
                 .to_string()
                 .contains("different GPU devices")
@@ -360,7 +838,7 @@ mod tests {
 
     #[test]
     fn large_map_spans_dispatch_rows() -> Result<()> {
-        let gpu = Gpu::try_new()?;
+        let gpu = Gpu::new()?;
 
         let compiled = Pipeline::<u32>::new().map(|x| x + 1).compile(&gpu)?;
 
@@ -383,7 +861,7 @@ mod tests {
 
         plan.run()?;
 
-        let values = output.try_readback()?;
+        let values = output.readback()?;
 
         assert_eq!(values[n - 1], 42);
         assert!(values[..n - 1].iter().all(|&v| v == 1));
@@ -393,7 +871,7 @@ mod tests {
 
     #[test]
     fn fused_maps_compile_to_one_kernel() -> Result<()> {
-        let gpu = Gpu::try_new()?;
+        let gpu = Gpu::new()?;
 
         let pipeline = Pipeline::<u32>::new()
             .map(|x| x & 255)

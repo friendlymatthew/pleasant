@@ -9,13 +9,14 @@ As Raph Levien points out, many sequential problems turn out to be parallelizabl
 use pleasant::{Gpu, Pipeline};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let gpu = Gpu::try_new()?;
+    let gpu = Gpu::new()?;
 
     let input = gpu.upload(&[1u32, 2, 3, 4])?;
 
     let pipeline = Pipeline::<u32>::new()
         .map(|x| x + 1) // [2, 3, 4, 5]
         .map(|x| x * 2) // [4, 6, 8, 10]
+        .reduce(Sum) // 28
         .compile(&gpu)?;
 
     // the resulting shader code is equivalent to
@@ -23,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     //    return (x + 1u) * 2u;
     // }
 
-    let output = pipeline.try_run(&input)?.try_readback()?;
+    let output = pipeline.run(&input)?.readback()?;
 
     println!("output: {output:?}");
     assert_eq!(output, vec![4, 6, 8, 10]);

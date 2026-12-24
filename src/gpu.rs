@@ -10,7 +10,7 @@ pub struct Gpu {
 
 impl Gpu {
     /// selects a native adapter and opens a device with default limits
-    pub fn try_new() -> Result<Self> {
+    pub fn new() -> Result<Self> {
         let instance = wgpu::Instance::default();
 
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn shared_device_copies_between_buffers() -> Result<()> {
-        let gpu = Gpu::try_new()?;
+        let gpu = Gpu::new()?;
         let shared = Gpu::from_wgpu(gpu.device().clone(), gpu.queue().clone());
 
         let source = gpu.upload(&[1u32, 2, 3, 4])?;
@@ -119,19 +119,19 @@ mod tests {
             );
         })?;
 
-        assert_eq!(destination.try_readback()?, [1, 2, 3, 4]);
+        assert_eq!(destination.readback()?, [1, 2, 3, 4]);
 
         Ok(())
     }
 
     #[test]
     fn wait_flushes_pending_uploads() -> Result<()> {
-        let gpu = Gpu::try_new()?;
+        let gpu = Gpu::new()?;
         let buffer = gpu.upload(&[42i32])?;
 
         gpu.wait()?;
 
-        assert_eq!(buffer.try_readback()?, [42]);
+        assert_eq!(buffer.readback()?, [42]);
 
         Ok(())
     }

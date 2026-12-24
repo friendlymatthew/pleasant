@@ -1,11 +1,11 @@
-use crate::{Gpu, Result};
+use crate::{Buffer, Gpu, Result, StorageType};
 use anyhow::{Context, ensure};
 
 #[derive(Debug)]
-struct Dispatch {
-    pipeline: wgpu::ComputePipeline,
-    bindings: wgpu::BindGroup,
-    workgroups: [u32; 3],
+pub(crate) struct Dispatch {
+    pub(crate) pipeline: wgpu::ComputePipeline,
+    pub(crate) bindings: wgpu::BindGroup,
+    pub(crate) workgroups: [u32; 3],
 }
 
 impl Dispatch {
@@ -18,56 +18,74 @@ impl Dispatch {
     }
 }
 
-/// A reusable sequence of GPU dispatches with fixed buffer bindings.
-/// Bind groups retain the buffers. Updating their contents does not require
-/// preparing another plan.
+#[derive(Debug)]
+enum Commands {
+    Compute(Vec<Dispatch>),
+    CopyIdentity {
+        source: wgpu::Buffer,
+        output: wgpu::Buffer,
+    },
+}
+
+/// reusable gpu work with fixed buffer bindings. note: the bind groups retain
+/// intermediate buffers, so running the plan again only requires updating the input
 #[derive(Debug)]
 pub struct ExecutionPlan {
     gpu: Gpu,
-    dispatches: Vec<Dispatch>,
+    commands: Commands,
 }
 
 impl ExecutionPlan {
-    pub(crate) fn new(gpu: &Gpu) -> Self {
+    pub(crate) fn compute(gpu: &Gpu, dispatches: Vec<Dispatch>) -> Self {
         Self {
             gpu: gpu.clone(),
-            dispatches: Vec::new(),
+            commands: Commands::Compute(dispatches),
         }
     }
 
-    pub(crate) fn push(
-        &mut self,
-        pipeline: &wgpu::ComputePipeline,
-        bindings: wgpu::BindGroup,
-        workgroups: [u32; 3],
-    ) {
-        self.dispatches.push(Dispatch {
-            pipeline: pipeline.clone(),
-            bindings,
-            workgroups,
-        });
+    pub(crate) fn copy_identity<T: StorageType>(
+        gpu: &Gpu,
+        identity: T,
+        output: &Buffer<T>,
+    ) -> Result<Self> {
+        let source = gpu.upload(&[identity])?;
+
+        Ok(Self {
+            gpu: gpu.clone(),
+            commands: Commands::CopyIdentity {
+                source: source.raw().clone(),
+                output: output.raw().clone(),
+            },
+        })
     }
 
     pub fn dispatch_count(&self) -> usize {
-        self.dispatches.len()
+        match &self.commands {
+            Commands::Compute(dispatches) => dispatches.len(),
+            Commands::CopyIdentity { .. } => 0,
+        }
     }
 
-    /// Record all work into an encoder from the same device, without submitting it.
+    /// record all work into an encoder from the same device, without submitting it
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
-        if self.dispatches.is_empty() {
-            return;
-        }
+        match &self.commands {
+            Commands::Compute(dispatches) if dispatches.is_empty() => {}
+            Commands::Compute(dispatches) => {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
 
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-
-        for dispatch in &self.dispatches {
-            dispatch.record(&mut pass);
+                for dispatch in dispatches {
+                    dispatch.record(&mut pass);
+                }
+            }
+            Commands::CopyIdentity { source, output } => {
+                encoder.copy_buffer_to_buffer(source, 0, output, 0, source.size());
+            }
         }
     }
 
     /// Submit the recorded operations without a CPU wait or readback.
     pub fn run(&self) -> Result<()> {
-        if self.dispatches.is_empty() {
+        if matches!(&self.commands, Commands::Compute(dispatches) if dispatches.is_empty()) {
             return Ok(());
         }
 
@@ -75,13 +93,11 @@ impl ExecutionPlan {
     }
 }
 
-/// Split a nonempty linear workload into rows, keeping the final padding small.
-/// The shader flattens the group coordinates and guards padded invocations.
-pub(crate) fn linear_grid(len: usize, lanes: u32, limit: u32) -> Result<[u32; 3]> {
-    debug_assert!(len > 0 && lanes > 0 && limit > 0);
+pub(crate) fn linear_grid(len: usize, block_size: u32, limit: u32) -> Result<[u32; 3]> {
+    debug_assert!(len > 0 && block_size > 0 && limit > 0);
 
-    let len = u32::try_from(len).context("map length exceeds the u32 shader index range")?;
-    let groups = len.div_ceil(lanes);
+    let len = u32::try_from(len).context("input length exceeds the u32 shader index range")?;
+    let groups = len.div_ceil(block_size);
     let rows = groups.div_ceil(limit);
 
     ensure!(
@@ -95,7 +111,7 @@ pub(crate) fn linear_grid(len: usize, lanes: u32, limit: u32) -> Result<[u32; 3]
     let padded_groups = u64::from(cols) * u64::from(rows);
 
     ensure!(
-        padded_groups <= (1_u64 << 32) / u64::from(lanes),
+        padded_groups <= (1_u64 << 32) / u64::from(block_size),
         "padded dispatch exceeds the u32 shader index range"
     );
 

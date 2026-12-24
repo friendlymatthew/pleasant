@@ -9,12 +9,23 @@ use crate::{
     wgsl,
 };
 
-/// A symbolic computation with a scalar input. Maps can share intermediate
-/// values through tuples (1–12 elements), fixed-size arrays, and nested combinations.
 pub struct Pipeline<I: GpuType, O: Shape = I> {
     graph: Rc<Graph>,
     roots: O::Ids,
     marker: PhantomData<I>,
+}
+
+impl<I: GpuType, O: Shape> Clone for Pipeline<I, O>
+where
+    O::Ids: Clone,
+{
+    fn clone(&self) -> Self {
+        Self {
+            graph: Rc::clone(&self.graph),
+            roots: self.roots.clone(),
+            marker: PhantomData,
+        }
+    }
 }
 
 impl<I: GpuType> Pipeline<I> {
@@ -66,25 +77,25 @@ impl<I: StorageType, O: StorageType> Pipeline<I, O> {
         wgsl::emit_map::<I, O>(&self.graph, self.roots, 256)
     }
 
-    /// Compiles this computation on the given device without binding buffers.
-    /// The returned pipeline owns its kernels independently of this graph.
+    /// compiles this computation on the given device without binding buffers
+    /// the returned pipeline owns its kernels independently of this graph
     ///
     /// ```no_run
     /// use pleasant::{Gpu, Pipeline, Result};
     /// # fn main() -> Result<()> {
-    /// let gpu = Gpu::try_new()?;
+    /// let gpu = Gpu::new()?;
     /// let compiled = Pipeline::<u32>::new().map(|x| x * 2).compile(&gpu)?;
     /// assert_eq!(compiled.wgsl().len(), 1);
     /// # Ok(())
     /// # }
     /// ```
     pub fn compile(&self, gpu: &Gpu) -> Result<CompiledPipeline<I, O>> {
-        CompiledPipeline::new(gpu, vec![self.kernel()])
+        CompiledPipeline::compile_map(gpu, self.kernel())
     }
 
-    /// Emits a complete compute shader for a one-dimensional map.
-    /// Bind equally sized input and output arrays at group 0, bindings 0 and 1.
-    /// Boolean expressions can be used internally, but cannot be stored directly.
+    /// emites a complete compute shader for a one-dimensional map
+    /// bind equally sized input and output arrays at group 0, bindings 0 and 1
+    /// note: bools can be used internally, but cannot be stored directly
     ///
     /// ```compile_fail,E0599
     /// use pleasant::Pipeline;
@@ -161,6 +172,9 @@ mod tests {
         let kernel = wgsl::emit_map::<i32, i32>(&pipeline.graph, pipeline.roots, 64);
 
         assert_eq!(kernel.workgroup_size, 64);
+        assert_eq!(kernel.items_per_thread, 1);
+        assert_eq!(kernel.block_size(), 64);
+
         assert_eq!(
             validate(&kernel.source).entry_points[0].workgroup_size,
             [64, 1, 1]

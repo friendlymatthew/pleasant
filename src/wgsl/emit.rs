@@ -1,12 +1,11 @@
 use std::{collections::BTreeMap, fmt::Write};
 
 use crate::{
-    compiled::Kernel,
     ir::{BinOp, Graph, Lit, Node, NodeId, UnOp},
-    types::{StorageType, Type},
+    types::Type,
 };
 
-fn emit_type(ty: Type) -> &'static str {
+pub(super) fn emit_type(ty: Type) -> &'static str {
     match ty {
         Type::Bool => "bool",
         Type::U32 => "u32",
@@ -15,7 +14,7 @@ fn emit_type(ty: Type) -> &'static str {
     }
 }
 
-fn emit_literal(literal: Lit) -> String {
+pub(super) fn emit_literal(literal: Lit) -> String {
     match literal {
         Lit::Bool(value) => value.to_string(),
         Lit::U32(value) => format!("{value}u"),
@@ -156,48 +155,6 @@ pub(crate) fn emit_function(graph: &Graph, root: NodeId, name: &str) -> String {
     source.push_str("}\n");
 
     source
-}
-
-/// Generates a one-dimensional map over equally sized storage buffers.
-pub(crate) fn emit_map<I: StorageType, O: StorageType>(
-    graph: &Graph,
-    root: NodeId,
-    workgroup_size: u32,
-) -> Kernel {
-    assert!(workgroup_size > 0, "workgroup size must be positive");
-
-    let input = emit_type(I::TYPE);
-    let output = emit_type(O::TYPE);
-    let transform = emit_function(graph, root, "transform");
-
-    let source = format!(
-        r#"@group(0) @binding(0)
-var<storage, read> input: array<{input}>;
-
-@group(0) @binding(1)
-var<storage, read_write> output: array<{output}>;
-
-{transform}
-@compute @workgroup_size({workgroup_size})
-fn main(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(num_workgroups) grid: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
-) {{
-    let i = (group.y * grid.x + group.x) * {workgroup_size}u + lane;
-    if i < arrayLength(&input) {{
-        output[i] = transform(input[i]);
-    }}
-}}
-"#
-    );
-
-    Kernel {
-        source,
-        inputs: vec![I::TYPE],
-        outputs: vec![O::TYPE],
-        workgroup_size,
-    }
 }
 
 #[cfg(test)]

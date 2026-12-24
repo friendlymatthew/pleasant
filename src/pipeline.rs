@@ -28,6 +28,12 @@ where
     }
 }
 
+impl<I: GpuType> Default for Pipeline<I> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<I: GpuType> Pipeline<I> {
     pub fn new() -> Self {
         let graph = Rc::new(Graph::new());

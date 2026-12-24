@@ -1,0 +1,16 @@
+[package]
+name = "pleasant"
+authors = ["friendlymatthew"]
+description = "iterator based GPU computing"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+bytemuck = "1"
+pollster = "0.3"
+wgpu = "31.0.1"
+
+[dev-dependencies]
+insta = "1"
+naga = { version = "31", features = ["wgsl-in"] }

@@ -1,0 +1,344 @@
+use std::cell::RefCell;
+
+use crate::{
+    expr::Expr,
+    types::{GpuType, Type},
+};
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct NodeId(u32);
+
+impl NodeId {
+    pub(crate) fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Lit {
+    Bool(bool),
+    U32(u32),
+    I32(i32),
+    F32(f32),
+}
+
+impl From<bool> for Lit {
+    fn from(value: bool) -> Self {
+        Self::Bool(value)
+    }
+}
+
+impl From<u32> for Lit {
+    fn from(value: u32) -> Self {
+        Self::U32(value)
+    }
+}
+
+impl From<i32> for Lit {
+    fn from(value: i32) -> Self {
+        Self::I32(value)
+    }
+}
+
+impl From<f32> for Lit {
+    fn from(value: f32) -> Self {
+        Self::F32(value)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    Min,
+    Max,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnOp {
+    Neg,
+    Abs,
+    BitNot,
+    Popcnt,
+    Clz,
+    Ctz,
+    BitRev,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Node {
+    Arg(u32),
+    Lit(Lit),
+    Unary {
+        op: UnOp,
+        arg: NodeId,
+    },
+    Binary {
+        op: BinOp,
+        lhs: NodeId,
+        rhs: NodeId,
+    },
+    Select {
+        cond: NodeId,
+        accept: NodeId,
+        reject: NodeId,
+    },
+}
+
+impl Node {
+    /// visits operands in argument order, including repeated uses of the same node
+    pub fn for_each_operand(self, mut visit: impl FnMut(NodeId)) {
+        match self {
+            Self::Arg(_) | Self::Lit(_) => {}
+            Self::Unary { arg, .. } => visit(arg),
+            Self::Binary { lhs, rhs, .. } => {
+                visit(lhs);
+                visit(rhs);
+            }
+            Self::Select {
+                cond,
+                accept,
+                reject,
+            } => {
+                visit(cond);
+                visit(accept);
+                visit(reject);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TypedNode {
+    pub ty: Type,
+    pub node: Node,
+}
+
+#[derive(Debug, Default)]
+pub struct Graph {
+    nodes: RefCell<Vec<TypedNode>>,
+}
+
+impl Graph {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push_node(&self, node: TypedNode) -> NodeId {
+        let mut nodes = self.nodes.borrow_mut();
+
+        let new_id = u32::try_from(nodes.len()).expect("ir node limit exceeded");
+        nodes.push(node);
+
+        NodeId(new_id)
+    }
+
+    // accessing a node via NodeId should never fail
+    // if:
+    //  1. only Graph can construct a NodeId
+    //  2. nodes are never deleted
+    //  3. every node id is used with its respective graph
+    pub fn get_node(&self, id: NodeId) -> TypedNode {
+        self.nodes.borrow()[id.index()]
+    }
+
+    /// visits nodes in insertion order, excluding any appended after iteration starts
+    pub fn iter(&self) -> impl Iterator<Item = (NodeId, TypedNode)> + '_ {
+        (0..self.len()).map(|index| {
+            let id = NodeId(index as u32);
+            (id, self.get_node(id))
+        })
+    }
+
+    /// marks the root and all its dependencies in a graph-sized mask
+    /// the root must belong to this graph
+    pub fn reachable(&self, root: NodeId) -> Vec<bool> {
+        let nodes = self.nodes.borrow();
+        let mut reachable = vec![false; nodes.len()];
+        reachable[root.index()] = true;
+
+        // operands precede their consumers, so one reverse pass suffices
+        for i in (0..=root.index()).rev() {
+            if reachable[i] {
+                nodes[i].node.for_each_operand(|operand| {
+                    reachable[operand.index()] = true;
+                });
+            }
+        }
+
+        reachable
+    }
+
+    pub fn len(&self) -> usize {
+        self.nodes.borrow().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.borrow().is_empty()
+    }
+
+    pub fn input<T: GpuType>(&self, index: u32) -> Expr<'_, T> {
+        Expr::new(self, Node::Arg(index))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iter_preserves_insertion_order_and_initial_length() {
+        let graph = Graph::new();
+        assert_eq!(graph.iter().next(), None);
+
+        let arg = TypedNode {
+            ty: Type::U32,
+            node: Node::Arg(0),
+        };
+        let x = graph.push_node(arg);
+
+        let negated = TypedNode {
+            ty: Type::U32,
+            node: Node::Unary {
+                op: UnOp::BitNot,
+                arg: x,
+            },
+        };
+        let y = graph.push_node(negated);
+
+        let iter = graph.iter();
+        graph.push_node(arg);
+
+        assert_eq!(iter.collect::<Vec<_>>(), [(x, arg), (y, negated)]);
+        assert_eq!(graph.iter().count(), 3);
+    }
+
+    #[test]
+    fn reachable_skips_unused_branch() {
+        let graph = Graph::new();
+        let push = |node| {
+            graph.push_node(TypedNode {
+                ty: Type::U32,
+                node,
+            })
+        };
+
+        let x = push(Node::Arg(0));
+        let two = push(Node::Lit(Lit::U32(2)));
+        push(Node::Binary {
+            op: BinOp::Mul,
+            lhs: x,
+            rhs: two,
+        });
+
+        let bias = push(Node::Lit(Lit::U32(42)));
+        let sum = push(Node::Binary {
+            op: BinOp::Add,
+            lhs: x,
+            rhs: bias,
+        });
+
+        let scale = push(Node::Lit(Lit::U32(4)));
+        let root = push(Node::Binary {
+            op: BinOp::Mul,
+            lhs: sum,
+            rhs: scale,
+        });
+
+        assert_eq!(
+            graph.reachable(root),
+            [true, false, false, true, true, true, true]
+        );
+    }
+
+    #[test]
+    fn reachable_includes_shared_dependencies_and_skips_later_nodes() {
+        let graph = Graph::new();
+        let push = |node| {
+            graph.push_node(TypedNode {
+                ty: Type::U32,
+                node,
+            })
+        };
+
+        let x = push(Node::Arg(0));
+        let shared = push(Node::Unary {
+            op: UnOp::BitNot,
+            arg: x,
+        });
+
+        let root = push(Node::Binary {
+            op: BinOp::Add,
+            lhs: shared,
+            rhs: shared,
+        });
+
+        push(Node::Unary {
+            op: UnOp::Popcnt,
+            arg: root,
+        });
+
+        let mut operands = Vec::new();
+        graph
+            .get_node(root)
+            .node
+            .for_each_operand(|id| operands.push(id));
+
+        assert_eq!(operands, [shared, shared]);
+        assert_eq!(graph.reachable(root), [true, true, true, false]);
+        assert_eq!(graph.reachable(x), [true, false, false, false]);
+    }
+
+    #[test]
+    fn select_visits_condition_and_both_branches_in_order() {
+        let graph = Graph::new();
+
+        let cond = graph.push_node(TypedNode {
+            ty: Type::Bool,
+            node: Node::Arg(0),
+        });
+
+        let accept = graph.push_node(TypedNode {
+            ty: Type::U32,
+            node: Node::Arg(1),
+        });
+
+        let reject = graph.push_node(TypedNode {
+            ty: Type::U32,
+            node: Node::Lit(Lit::U32(0)),
+        });
+
+        let select = Node::Select {
+            cond,
+            accept,
+            reject,
+        };
+        let root = graph.push_node(TypedNode {
+            ty: Type::U32,
+            node: select,
+        });
+
+        let mut operands = Vec::new();
+        select.for_each_operand(|id| operands.push(id));
+
+        assert_eq!(operands, [cond, accept, reject]);
+        assert_eq!(graph.reachable(root), [true; 4]);
+    }
+}

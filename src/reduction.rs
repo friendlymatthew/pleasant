@@ -1,9 +1,10 @@
 use crate::{
-    CompiledPipeline, Gpu, Monoid, Pipeline, Result, StorageType,
+    CompiledPipeline, Gpu, Monoid, Pipeline, StorageType,
     compiled::{Kernel, checked_block_size},
     monoid::SymbolicMonoid,
     wgsl,
 };
+use anyhow::Result;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ReduceConfig {

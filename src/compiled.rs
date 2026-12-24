@@ -1,8 +1,8 @@
-use anyhow::{Context, ensure};
+use anyhow::{Context, Result, ensure};
 use std::marker::PhantomData;
 
 use crate::{
-    Buffer, ExecutionPlan, Gpu, Result, StorageType,
+    Buffer, ExecutionPlan, Gpu, StorageType,
     execution::{Dispatch, linear_grid},
     gpu::capture_errors,
     types::Type,

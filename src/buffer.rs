@@ -1,7 +1,7 @@
-use anyhow::{Context, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{marker::PhantomData, sync::mpsc};
 
-use crate::{Gpu, Result, gpu::capture_errors, types::StorageType};
+use crate::{Gpu, gpu::capture_errors, types::StorageType};
 use wgpu::BufferUsages;
 
 /// ```compile_fail

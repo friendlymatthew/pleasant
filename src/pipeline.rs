@@ -1,7 +1,8 @@
+use anyhow::Result;
 use std::{marker::PhantomData, rc::Rc};
 
 use crate::{
-    CompiledPipeline, Gpu, Result,
+    CompiledPipeline, Gpu,
     compiled::Kernel,
     ir::Graph,
     shape::{IntoShape, Shape},

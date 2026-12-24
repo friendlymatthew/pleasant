@@ -1,6 +1,5 @@
-use crate::{
-    CompiledPipeline, Gpu, Monoid, Pipeline, Result, StorageType, monoid::SymbolicMonoid, wgsl,
-};
+use crate::{CompiledPipeline, Gpu, Monoid, Pipeline, StorageType, monoid::SymbolicMonoid, wgsl};
+use anyhow::Result;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PrefixScanKind {

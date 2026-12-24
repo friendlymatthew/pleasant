@@ -1,3 +1,5 @@
+#![allow(clippy::nursery)]
+
 mod buffer;
 mod compiled;
 mod execution;
@@ -12,7 +14,6 @@ mod shape;
 mod types;
 mod wgsl;
 
-pub use anyhow::{Error, Result};
 pub use buffer::Buffer;
 pub use compiled::CompiledPipeline;
 pub use execution::ExecutionPlan;

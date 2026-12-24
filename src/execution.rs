@@ -1,5 +1,5 @@
-use crate::{Buffer, Gpu, Result, StorageType};
-use anyhow::{Context, ensure};
+use crate::{Buffer, Gpu, StorageType};
+use anyhow::{Context, Result, ensure};
 
 #[derive(Debug)]
 pub(crate) struct Dispatch {

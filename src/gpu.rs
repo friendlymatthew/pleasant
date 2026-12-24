@@ -1,5 +1,5 @@
-use crate::{Buffer, Result, types::StorageType};
-use anyhow::Context;
+use crate::{Buffer, types::StorageType};
+use anyhow::{Context, Result};
 
 /// a cloneable handle to a single wgpu device and its submission queue
 #[derive(Debug, Clone)]

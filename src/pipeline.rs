@@ -3,7 +3,7 @@ use std::{marker::PhantomData, rc::Rc};
 
 use crate::{
     Buffer, CompiledPipeline, Gpu, InputShape,
-    compiled::Kernel,
+    compiled::{CompiledOperation, Kernel},
     input::{InputSignature, InputSlot},
     ir::{Graph, Node, TypedNode},
     shape::{IntoShape, Shape},
@@ -236,7 +236,12 @@ impl<I: InputShape, O: StorageType> Pipeline<I, O> {
     /// # }
     /// ```
     pub fn compile(&self, gpu: &Gpu) -> Result<CompiledPipeline<I, O>> {
-        CompiledPipeline::compile_map(gpu, self.kernel())
+        let kernel = self.kernel().compile(gpu, "pleasant map")?;
+
+        Ok(CompiledPipeline::new(
+            gpu,
+            CompiledOperation::Map { kernel },
+        ))
     }
 
     /// emits a complete one-dimensional map. Bind the input buffers in order

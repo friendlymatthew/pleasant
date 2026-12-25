@@ -1,6 +1,6 @@
 use crate::{
     CompiledPipeline, Gpu, InputShape, Monoid, Pipeline, StorageType,
-    compiled::{Kernel, checked_element_count},
+    compiled::{CompiledOperation, Kernel, checked_element_count},
     monoid::SymbolicMonoid,
     wgsl,
 };
@@ -114,7 +114,13 @@ impl<I: InputShape, O: StorageType> Reduction<I, O> {
         let initial = self.kernel(ReducePass::Initial, initial);
         let partial = self.kernel(ReducePass::Partial, partial);
 
-        CompiledPipeline::compile_reduction(gpu, initial, partial, self.identity())
+        let operation = CompiledOperation::Reduce {
+            initial: initial.compile(gpu, "pleasant initial reduction")?,
+            partial: partial.compile(gpu, "pleasant partial reduction")?,
+            identity: self.identity(),
+        };
+
+        Ok(CompiledPipeline::new(gpu, operation))
     }
 
     pub fn initial_wgsl(&self) -> String {

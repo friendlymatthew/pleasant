@@ -1,5 +1,6 @@
 use crate::{
-    CompiledPipeline, Gpu, InputShape, Monoid, Pipeline, StorageType, monoid::SymbolicMonoid, wgsl,
+    CompiledPipeline, Gpu, InputShape, Monoid, Pipeline, StorageType, compiled::CompiledOperation,
+    monoid::SymbolicMonoid, wgsl,
 };
 use anyhow::Result;
 
@@ -89,7 +90,13 @@ impl<I: InputShape, O: StorageType> PrefixScan<I, O> {
         let totals = wgsl::emit_prefix_scan(&self.monoid, PrefixScanKind::Exclusive, None);
         let propagate = wgsl::emit_propagate(&self.monoid);
 
-        CompiledPipeline::compile_prefix_scan(gpu, initial, totals, propagate)
+        let operation = CompiledOperation::PrefixScan {
+            initial: initial.compile(gpu, "pleasant local prefix scan")?,
+            totals: totals.compile(gpu, "pleasant prefix scan of block totals")?,
+            propagate: propagate.compile(gpu, "pleasant prefix offset propagation")?,
+        };
+
+        Ok(CompiledPipeline::new(gpu, operation))
     }
 }
 

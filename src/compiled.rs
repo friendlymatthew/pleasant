@@ -30,6 +30,37 @@ pub(crate) fn checked_element_count(workgroup_size: u32, items_per_thread: u32) 
 }
 
 impl Kernel {
+    pub(crate) fn compile(self, gpu: &Gpu, label: &str) -> Result<CompiledKernel> {
+        let device = gpu.device();
+
+        let module = capture_errors(device, || {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(self.source.as_str().into()),
+            })
+        })
+        .with_context(|| format!("failed to create shader module for {label}"))?;
+
+        let layout = capture_errors(device, || self.layout.pipeline_layout(device, label))
+            .with_context(|| format!("failed to create pipeline layout for {label}"))?;
+        let pipeline = capture_errors(device, || {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        })
+        .with_context(|| format!("failed to create compute pipeline for {label}"))?;
+
+        Ok(CompiledKernel {
+            pipeline,
+            kernel: self,
+        })
+    }
+
     pub(crate) fn elements_per_workgroup(&self) -> u32 {
         checked_element_count(self.workgroup_size, self.items_per_thread)
     }
@@ -45,7 +76,7 @@ impl Kernel {
 }
 
 #[derive(Debug)]
-struct CompiledKernel {
+pub(crate) struct CompiledKernel {
     pipeline: wgpu::ComputePipeline,
     kernel: Kernel,
 }
@@ -90,36 +121,10 @@ impl CompiledKernel {
             workgroups: grid,
         })
     }
-
-    fn compile(device: &wgpu::Device, kernel: Kernel, label: &str) -> Result<Self> {
-        let module = capture_errors(device, || {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(kernel.source.as_str().into()),
-            })
-        })
-        .with_context(|| format!("failed to create shader module for {label}"))?;
-
-        let layout = capture_errors(device, || kernel.layout.pipeline_layout(device, label))
-            .with_context(|| format!("failed to create pipeline layout for {label}"))?;
-        let pipeline = capture_errors(device, || {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                module: &module,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        })
-        .with_context(|| format!("failed to create compute pipeline for {label}"))?;
-
-        Ok(Self { pipeline, kernel })
-    }
 }
 
 #[derive(Debug)]
-enum CompiledOperation<O> {
+pub(crate) enum CompiledOperation<O> {
     FindPrevious {
         transform: Option<CompiledKernel>,
         summarize: CompiledKernel,
@@ -154,7 +159,18 @@ impl<O: StorageType> CompiledOperation<O> {
         input: &[BoundInput<'_>],
         output: &Buffer<O>,
     ) -> Result<ExecutionPlan> {
+        let mut dispatches = Vec::new();
+
+        if input[0].len == 0 {
+            if let Self::Reduce { identity, .. } = self {
+                return ExecutionPlan::copy_identity(gpu, *identity, output);
+            }
+
+            return Ok(ExecutionPlan::compute(gpu, dispatches));
+        }
+
         match self {
+            Self::Map { kernel } => dispatches.push(kernel.prepare_dispatch(gpu, input, output)?),
             Self::FindPrevious {
                 transform,
                 summarize,
@@ -169,20 +185,35 @@ impl<O: StorageType> CompiledOperation<O> {
                     Type::Bool => unreachable!("booleans cannot be stored"),
                 };
 
-                prepare(gpu, input, output, transform.as_ref(), summarize, search)
+                prepare(
+                    gpu,
+                    input,
+                    output,
+                    transform.as_ref(),
+                    summarize,
+                    search,
+                    &mut dispatches,
+                )?;
             }
-            Self::Map { kernel } => prepare_map(gpu, input, output, kernel),
             Self::PrefixScan {
                 initial,
                 totals,
                 propagate,
-            } => prepare_prefix_scan(gpu, input, output, initial, totals, propagate),
-            Self::Reduce {
+            } => scan_level(
+                gpu,
+                input,
+                output,
                 initial,
-                partial,
-                identity,
-            } => prepare_reduce(gpu, input, output, initial, partial, *identity),
+                totals,
+                propagate,
+                &mut dispatches,
+            )?,
+            Self::Reduce {
+                initial, partial, ..
+            } => prepare_reduce(gpu, input, output, initial, partial, &mut dispatches)?,
         }
+
+        Ok(ExecutionPlan::compute(gpu, dispatches))
     }
 }
 
@@ -193,14 +224,9 @@ fn prepare_find_previous<T: StorageType, O: StorageType>(
     transform: Option<&CompiledKernel>,
     summarize: &CompiledKernel,
     search: &CompiledKernel,
-) -> Result<ExecutionPlan> {
-    let mut dispatches = Vec::new();
+    dispatches: &mut Vec<Dispatch>,
+) -> Result<()> {
     let len = input[0].len;
-
-    if len == 0 {
-        return Ok(ExecutionPlan::compute(gpu, dispatches));
-    }
-
     let mapped;
     let values = if let Some(transform) = transform {
         mapped = gpu.allocate::<T>(len)?;
@@ -227,47 +253,8 @@ fn prepare_find_previous<T: StorageType, O: StorageType>(
     }
 
     dispatches.push(search.prepare_dispatch(gpu, &bindings, output)?);
-    Ok(ExecutionPlan::compute(gpu, dispatches))
-}
 
-fn prepare_map<O: StorageType>(
-    gpu: &Gpu,
-    input: &[BoundInput<'_>],
-    output: &Buffer<O>,
-    kernel: &CompiledKernel,
-) -> Result<ExecutionPlan> {
-    let mut dispatches = Vec::new();
-
-    if input[0].len != 0 {
-        dispatches.push(kernel.prepare_dispatch(gpu, input, output)?);
-    }
-
-    Ok(ExecutionPlan::compute(gpu, dispatches))
-}
-
-fn prepare_prefix_scan<O: StorageType>(
-    gpu: &Gpu,
-    input: &[BoundInput<'_>],
-    output: &Buffer<O>,
-    initial: &CompiledKernel,
-    totals: &CompiledKernel,
-    propagate: &CompiledKernel,
-) -> Result<ExecutionPlan> {
-    let mut dispatches = Vec::new();
-
-    if input[0].len != 0 {
-        scan_level(
-            gpu,
-            input,
-            output,
-            initial,
-            totals,
-            propagate,
-            &mut dispatches,
-        )?;
-    }
-
-    Ok(ExecutionPlan::compute(gpu, dispatches))
+    Ok(())
 }
 
 fn scan_level<O: StorageType>(
@@ -315,46 +302,31 @@ fn prepare_reduce<O: StorageType>(
     output: &Buffer<O>,
     initial: &CompiledKernel,
     partial: &CompiledKernel,
-    identity: O,
-) -> Result<ExecutionPlan> {
-    if input[0].len == 0 {
-        return ExecutionPlan::copy_identity(gpu, identity, output);
-    }
-
-    let mut dispatches = Vec::new();
+    dispatches: &mut Vec<Dispatch>,
+) -> Result<()> {
     let mut previous: Option<Buffer<O>> = None;
 
     loop {
-        let (pass, len) = match &previous {
-            None => (initial, input[0].len),
-            Some(buffer) => (partial, buffer.len()),
+        let binding;
+        let (pass, inputs) = match &previous {
+            None => (initial, input),
+            Some(buffer) => {
+                binding = [BoundInput::new(buffer)];
+                (partial, binding.as_slice())
+            }
         };
 
-        let summaries = pass.kernel.summary_count(len);
-
-        let temporary = if summaries > 1 {
-            Some(gpu.allocate::<O>(summaries)?)
-        } else {
-            None
-        };
-
-        let destination = temporary.as_ref().unwrap_or(output);
-
-        let dispatch = match &previous {
-            None => pass.prepare_dispatch(gpu, input, destination)?,
-            Some(buffer) => pass.prepare_dispatch(gpu, &[BoundInput::new(buffer)], destination)?,
-        };
-
-        dispatches.push(dispatch);
+        let summaries = pass.kernel.summary_count(inputs[0].len);
 
         if summaries == 1 {
-            break;
+            dispatches.push(pass.prepare_dispatch(gpu, inputs, output)?);
+            return Ok(());
         }
 
-        previous = temporary;
+        let next = gpu.allocate::<O>(summaries)?;
+        dispatches.push(pass.prepare_dispatch(gpu, inputs, &next)?);
+        previous = Some(next);
     }
-
-    Ok(ExecutionPlan::compute(gpu, dispatches))
 }
 
 #[derive(Debug)]
@@ -365,79 +337,12 @@ pub struct CompiledPipeline<I: InputShape, O: StorageType> {
 }
 
 impl<I: InputShape, O: StorageType> CompiledPipeline<I, O> {
-    fn new(gpu: &Gpu, operation: CompiledOperation<O>) -> Self {
+    pub(crate) fn new(gpu: &Gpu, operation: CompiledOperation<O>) -> Self {
         Self {
             gpu: gpu.clone(),
             operation,
             marker: PhantomData,
         }
-    }
-
-    pub(crate) fn compile_map(gpu: &Gpu, kernel: Kernel) -> Result<Self> {
-        let kernel = CompiledKernel::compile(gpu.device(), kernel, "pleasant map")?;
-
-        Ok(Self::new(gpu, CompiledOperation::Map { kernel }))
-    }
-
-    pub(crate) fn compile_find_previous(
-        gpu: &Gpu,
-        transform: Option<Kernel>,
-        summarize: Kernel,
-        search: Kernel,
-    ) -> Result<Self> {
-        let device = gpu.device();
-        let operation = CompiledOperation::FindPrevious {
-            transform: transform
-                .map(|kernel| CompiledKernel::compile(device, kernel, "pleasant search transform"))
-                .transpose()?,
-            summarize: CompiledKernel::compile(device, summarize, "pleasant search summaries")?,
-            search: CompiledKernel::compile(device, search, "pleasant find previous")?,
-        };
-
-        Ok(Self::new(gpu, operation))
-    }
-
-    pub(crate) fn compile_prefix_scan(
-        gpu: &Gpu,
-        initial: Kernel,
-        totals: Kernel,
-        propagate: Kernel,
-    ) -> Result<Self> {
-        let device = gpu.device();
-
-        let operation = CompiledOperation::PrefixScan {
-            initial: CompiledKernel::compile(device, initial, "pleasant local prefix scan")?,
-            totals: CompiledKernel::compile(
-                device,
-                totals,
-                "pleasant prefix scan of block totals",
-            )?,
-            propagate: CompiledKernel::compile(
-                device,
-                propagate,
-                "pleasant prefix offset propagation",
-            )?,
-        };
-
-        Ok(Self::new(gpu, operation))
-    }
-
-    pub(crate) fn compile_reduction(
-        gpu: &Gpu,
-        initial: Kernel,
-        partial: Kernel,
-        identity: O,
-    ) -> Result<Self> {
-        let initial = CompiledKernel::compile(gpu.device(), initial, "pleasant initial reduction")?;
-        let partial = CompiledKernel::compile(gpu.device(), partial, "pleasant partial reduction")?;
-
-        let operation = CompiledOperation::Reduce {
-            initial,
-            partial,
-            identity,
-        };
-
-        Ok(Self::new(gpu, operation))
     }
 
     /// allocate an output buffer and submit the work. readback is explicit

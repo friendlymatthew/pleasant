@@ -2,6 +2,7 @@ use anyhow::Result;
 
 use crate::{
     CompiledPipeline, Expr, Gpu, InputShape, Monoid, Pipeline, Reduction, StorageType,
+    compiled::CompiledOperation,
     ir::{Graph, NodeId},
     reduction::{ReduceConfig, ReducePass},
     wgsl,
@@ -92,7 +93,10 @@ impl<I: InputShape, O: StorageType> FindPrevious<I, O> {
 
     pub fn compile(&self, gpu: &Gpu) -> Result<CompiledPipeline<I, u32>> {
         let pipeline = &self.reduction.pipeline;
-        let transform = (!pipeline.is_identity()).then(|| pipeline.kernel());
+        let transform = (!pipeline.is_identity())
+            .then(|| pipeline.kernel().compile(gpu, "pleasant search transform"))
+            .transpose()?;
+
         let summarize = self.reduction.kernel(
             ReducePass::Partial,
             ReduceConfig {
@@ -102,7 +106,13 @@ impl<I: InputShape, O: StorageType> FindPrevious<I, O> {
         );
         let search = wgsl::emit_find_previous::<O>(&self.predicate_wgsl());
 
-        CompiledPipeline::compile_find_previous(gpu, transform, summarize, search)
+        let operation = CompiledOperation::FindPrevious {
+            transform,
+            summarize: summarize.compile(gpu, "pleasant search summaries")?,
+            search: search.compile(gpu, "pleasant find previous")?,
+        };
+
+        Ok(CompiledPipeline::new(gpu, operation))
     }
 }
 

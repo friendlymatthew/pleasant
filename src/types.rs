@@ -3,10 +3,35 @@ use crate::ir::Lit;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Type {
     Bool,
+    U8,
+    U16,
     U32,
     I32,
     F32,
 }
+
+impl Type {
+    pub(crate) fn packed_bits(self) -> Option<u32> {
+        match self {
+            Self::U8 => Some(8),
+            Self::U16 => Some(16),
+            _ => None,
+        }
+    }
+}
+
+impl GpuType for u8 {
+    const TYPE: Type = Type::U8;
+}
+impl GpuType for u16 {
+    const TYPE: Type = Type::U16;
+}
+impl Integer for u8 {}
+impl Integer for u16 {}
+impl Numeric for u8 {}
+impl Numeric for u16 {}
+impl StorageType for u8 {}
+impl StorageType for u16 {}
 
 pub trait GpuType: Copy + 'static {
     const TYPE: Type;

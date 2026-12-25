@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use super::{Transform, emit_inputs, emit_literal, emit_type};
+use super::{Transform, emit_inputs, emit_literal, emit_type, storage};
 use crate::{InputShape, Reduction, StorageType, compiled::Kernel, reduction::ReduceConfig};
 
 pub(crate) fn emit_reduce<I: InputShape, O: StorageType>(
@@ -8,31 +8,39 @@ pub(crate) fn emit_reduce<I: InputShape, O: StorageType>(
     transform: Option<Transform>,
     config: ReduceConfig,
 ) -> Kernel {
-    let ReduceConfig {
-        workgroup_size,
-        items_per_thread,
-    } = config;
+    let workgroup_size = config.workgroup_size;
 
-    let block_size = config.block_size();
+    let blocks_per_workgroup = storage::lanes(O::TYPE);
+    let workgroup_size = workgroup_size.max(blocks_per_workgroup);
+    let block_size = config
+        .block_size()
+        .checked_mul(blocks_per_workgroup)
+        .expect("packed workgroup size overflow");
+    let items_per_thread = block_size / workgroup_size;
 
     let (types, transform, value) = match transform {
         Some(function) => (
             I::TYPES,
             format!("{}\n", function.source),
-            function.call(I::TYPES.len()),
+            function.call(I::TYPES),
         ),
-        None => (O::TYPES, String::new(), "input[i]".into()),
+        None => (
+            O::TYPES,
+            String::new(),
+            storage::load(O::TYPE, "input", "i"),
+        ),
     };
 
     let inputs = emit_inputs(types);
-    let binding = types.len();
+    let lengths = storage::lengths(types, 1);
+    let count = storage::count(types, "input");
+    let declaration = storage::output(O::TYPE, "output", types.len());
     let output = emit_type(O::TYPE);
     let identity = emit_literal(reduction.identity().into());
     let combine = reduction.combine_wgsl();
 
     let mut source = format!(
-        r#"{inputs}@group(0) @binding({binding})
-var<storage, read_write> output: array<{output}>;
+        r#"{inputs}{lengths}{declaration}
 
 var<workgroup> scratch: array<{output}, {workgroup_size}>;
 
@@ -49,7 +57,7 @@ fn main(
 ) {{
     let block = group.y * grid.x + group.x;
     let start = block * {block_size}u + lane * {items_per_thread}u;
-    let count = arrayLength(&input);
+    let count = {count};
     var acc = identity();
 
     for (var offset = 0u; offset < {items_per_thread}u; offset++) {{
@@ -63,22 +71,29 @@ fn main(
 "#
     );
 
-    emit_tree(&mut source, workgroup_size);
+    emit_tree(&mut source, workgroup_size, O::TYPE);
 
     Kernel {
         source,
         inputs: types.to_vec(),
         outputs: vec![O::TYPE],
+        blocks_per_workgroup,
         workgroup_size,
         items_per_thread,
     }
 }
 
 // at stride s, only multiples of 2*s write
-fn emit_tree(source: &mut String, workgroup_size: u32) {
+fn emit_tree(source: &mut String, workgroup_size: u32, ty: crate::types::Type) {
     let mut stride = 1;
 
-    while stride < workgroup_size / 2 {
+    let segment = workgroup_size / storage::lanes(ty);
+    let end = if ty.packed_bits().is_some() {
+        segment
+    } else {
+        segment / 2
+    };
+    while stride < end {
         let mask = 2 * stride - 1;
 
         writeln!(
@@ -94,13 +109,18 @@ fn emit_tree(source: &mut String, workgroup_size: u32) {
         stride *= 2;
     }
 
-    // lane zero writes the last pair directly. Skip padding groups in a 2D grid
+    let result = if ty.packed_bits().is_some() {
+        storage::summaries(ty, segment, 0)
+    } else {
+        format!("combine(scratch[0], scratch[{stride}])")
+    };
+    // Skip padding groups in a 2D grid
     writeln!(
         source,
         r#"
     workgroupBarrier();
     if lane == 0u && start < count {{
-        output[block] = combine(scratch[0], scratch[{stride}]);
+        output[block] = {result};
     }}
 }}"#
     )

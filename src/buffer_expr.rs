@@ -316,4 +316,21 @@ mod tests {
         assert_eq!(neighbors.run((&values, &values))?.readback()?, [30, 60, 50]);
         Ok(())
     }
+
+    #[test]
+    fn packed_lookup_excludes_tail_padding() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let indices = gpu.upload(&[0u32, 2, 3, 4, u32::MAX])?;
+        let lookup = Pipeline::<u32>::new()
+            .with_buffer::<u16>()
+            .map(|(i, table)| table.get(i).unwrap_or(42))
+            .compile(&gpu)?;
+        let table = gpu.upload(&[65535u16, 0, 1234])?;
+        assert_eq!(
+            lookup.run((&indices, &table))?.readback()?,
+            [65535, 1234, 42, 42, 42]
+        );
+        assert!(lookup.run((&indices, &gpu.allocate(0)?)).is_err());
+        Ok(())
+    }
 }

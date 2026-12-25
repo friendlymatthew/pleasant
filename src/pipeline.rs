@@ -243,6 +243,8 @@ impl<I: InputShape, O: StorageType> Pipeline<I, O> {
 
     /// emits a complete one-dimensional map. Bind the input buffers in order
     /// followed by the output, starting at group 0, binding 0
+    /// With packed inputs, the last binding is a uniform of consecutive u32 values
+    /// containing the dispatch length followed by each input length in elements.
     /// note: bools can be used internally, but cannot be stored directly
     ///
     /// ```compile_fail,E0599

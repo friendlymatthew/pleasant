@@ -56,13 +56,13 @@ macro_rules! impl_monoid {
     };
 }
 
-impl_monoid!(Sum, |a, b| a + b, u32 => 0, i32 => 0, f32 => 0.0);
-impl_monoid!(Product, |a, b| a * b, u32 => 1, i32 => 1, f32 => 1.0);
-impl_monoid!(Min, |a, b| a.min(b), u32 => u32::MAX, i32 => i32::MAX, f32 => f32::INFINITY);
-impl_monoid!(Max, |a, b| a.max(b), u32 => u32::MIN, i32 => i32::MIN, f32 => f32::NEG_INFINITY);
-impl_monoid!(BitAnd, |a, b| a & b, u32 => !0, i32 => !0);
-impl_monoid!(BitOr, |a, b| a | b, u32 => 0, i32 => 0);
-impl_monoid!(BitXor, |a, b| a ^ b, u32 => 0, i32 => 0);
+impl_monoid!(Sum, |a, b| a + b, u8 => 0, u16 => 0, u32 => 0, i32 => 0, f32 => 0.0);
+impl_monoid!(Product, |a, b| a * b, u8 => 1, u16 => 1, u32 => 1, i32 => 1, f32 => 1.0);
+impl_monoid!(Min, |a, b| a.min(b), u8 => u8::MAX, u16 => u16::MAX, u32 => u32::MAX, i32 => i32::MAX, f32 => f32::INFINITY);
+impl_monoid!(Max, |a, b| a.max(b), u8 => u8::MIN, u16 => u16::MIN, u32 => u32::MIN, i32 => i32::MIN, f32 => f32::NEG_INFINITY);
+impl_monoid!(BitAnd, |a, b| a & b, u8 => !0, u16 => !0, u32 => !0, i32 => !0);
+impl_monoid!(BitOr, |a, b| a | b, u8 => 0, u16 => 0, u32 => 0, i32 => 0);
+impl_monoid!(BitXor, |a, b| a ^ b, u8 => 0, u16 => 0, u32 => 0, i32 => 0);
 
 #[cfg(test)]
 mod tests {

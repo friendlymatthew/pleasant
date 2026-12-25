@@ -41,6 +41,11 @@ impl Gpu {
         Ok(buffer)
     }
 
+    /// Uploads packed bytes. Strings use their UTF-8 bytes.
+    pub fn upload_bytes(&self, bytes: impl AsRef<[u8]>) -> Result<Buffer<u8>> {
+        self.upload(bytes.as_ref())
+    }
+
     pub fn allocate<T: StorageType>(&self, len: usize) -> Result<Buffer<T>> {
         Buffer::allocate(self, len)
     }
@@ -100,6 +105,14 @@ pub(crate) fn capture_errors<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_bytes_preserves_utf8_and_binary_values() -> Result<()> {
+        let gpu = Gpu::new()?;
+        assert_eq!(gpu.upload_bytes("é")?.readback()?, [0xc3, 0xa9]);
+        assert_eq!(gpu.upload_bytes([0, 128, 255])?.readback()?, [0, 128, 255]);
+        Ok(())
+    }
 
     #[test]
     fn shared_device_copies_between_buffers() -> Result<()> {

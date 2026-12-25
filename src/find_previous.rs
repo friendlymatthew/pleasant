@@ -267,4 +267,49 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn packed_u16_search_across_blocks() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let values = (0..4101)
+            .map(|i| (i % 7) as u16 * 10000)
+            .collect::<Vec<_>>();
+        let input = gpu.upload(&values)?;
+        let previous = Pipeline::<u16>::new()
+            .find_previous(Min, |a, b| a.lt(b))
+            .compile(&gpu)?
+            .run(&input)?
+            .readback()?;
+        for (i, &j) in previous.iter().enumerate() {
+            assert_eq!(j, if i % 7 == 0 { u32::MAX } else { i as u32 - 1 });
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn packed_u8_search_across_levels() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let values = (0..65539)
+            .map(|i| ((i * 37 + i / 29) % 251) as u8)
+            .collect::<Vec<_>>();
+        let input = gpu.upload(&values)?;
+        let search = Pipeline::<u8>::new()
+            .find_previous(Min, |a, b| a.lt(b))
+            .compile(&gpu)?;
+        assert!(search.wgsl().all(|s| !s.contains("atomic")));
+        let previous = search.run(&input)?.readback()?;
+        let mut stack: Vec<usize> = Vec::new();
+        for (i, &x) in values.iter().enumerate() {
+            while stack.last().is_some_and(|&j| values[j] >= x) {
+                stack.pop();
+            }
+            assert_eq!(
+                previous[i],
+                stack.last().map_or(u32::MAX, |&j| j as u32),
+                "at {i}"
+            );
+            stack.push(i);
+        }
+        Ok(())
+    }
 }

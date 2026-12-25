@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use super::{emit_inputs, emit_type};
+use super::{emit_inputs, emit_type, storage};
 use crate::{
     StorageType,
     compiled::Kernel,
@@ -12,30 +12,35 @@ pub(crate) fn emit_find_previous<T: StorageType>(predicate: &str) -> Kernel {
     let inputs = vec![T::TYPE; LEVELS];
     let bindings = emit_inputs(&inputs);
     let ty = emit_type(T::TYPE);
+    let lengths = storage::lengths(&inputs, 1);
+    let count = storage::count(&inputs, "input");
+    let base = storage::load(T::TYPE, "input", "index");
+    let current = storage::load(T::TYPE, "input", "i");
     let mut cases = String::new();
 
     for level in 1..LEVELS {
         writeln!(
             cases,
-            "        case {level}u: {{ return input{level}[index]; }}"
+            "        case {level}u: {{ return {}; }}",
+            storage::load(T::TYPE, &format!("input{level}"), "index")
         )
         .unwrap();
     }
 
     let workgroup_size = 256;
     let source = format!(
-        r#"{bindings}@group(0) @binding({LEVELS})
+        r#"{bindings}{lengths}@group(0) @binding({LEVELS})
 var<storage, read_write> output: array<u32>;
 
 {predicate}
 fn read_level(level: u32, index: u32) -> {ty} {{
     switch level {{
-{cases}        default: {{ return input[index]; }}
+{cases}        default: {{ return {base}; }}
     }}
 }}
 
 fn previous(i: u32) -> u32 {{
-    let current = input[i];
+    let current = {current};
     var level = 0u;
     var cursor = i;
     var begin = i - i % {WIDTH}u;
@@ -72,7 +77,7 @@ fn main(
     @builtin(local_invocation_index) lane: u32,
 ) {{
     let i = (group.y * grid.x + group.x) * {workgroup_size}u + lane;
-    if i < arrayLength(&input) {{
+    if i < {count} {{
         output[i] = previous(i);
     }}
 }}
@@ -85,6 +90,7 @@ fn main(
         outputs: vec![Type::U32],
         workgroup_size,
         items_per_thread: 1,
+        blocks_per_workgroup: 1,
     }
 }
 

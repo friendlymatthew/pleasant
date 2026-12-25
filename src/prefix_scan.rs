@@ -335,4 +335,50 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn packed_u16_inclusive_scan_wraps_across_blocks() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let values = (0..4101)
+            .map(|i| (i % 7) as u16 * 10000)
+            .collect::<Vec<_>>();
+        let input = gpu.upload(&values)?;
+        let mut sum = 0u16;
+        let expected = values
+            .iter()
+            .map(|x| {
+                sum = sum.wrapping_add(*x);
+                sum
+            })
+            .collect::<Vec<_>>();
+        let p = Pipeline::<u16>::new();
+        assert_eq!(
+            p.inclusive_prefix_scan(Sum)
+                .compile(&gpu)?
+                .run(&input)?
+                .readback()?,
+            expected
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn packed_u8_exclusive_scan_wraps_across_levels() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let values = (0..65539)
+            .map(|i| ((i * 37 + i / 29) % 251) as u8)
+            .collect::<Vec<_>>();
+        let input = gpu.upload(&values)?;
+        let scan = Pipeline::<u8>::new()
+            .exclusive_prefix_scan(Sum)
+            .compile(&gpu)?;
+        assert!(scan.wgsl().all(|s| !s.contains("atomic")));
+        let prefixes = scan.run(&input)?.readback()?;
+        let mut sum = 0u8;
+        for (i, &x) in values.iter().enumerate() {
+            assert_eq!(prefixes[i], sum, "at {i}");
+            sum = sum.wrapping_add(x);
+        }
+        Ok(())
+    }
 }

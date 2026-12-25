@@ -1,3 +1,4 @@
+use super::storage;
 use std::{collections::BTreeMap, fmt::Write};
 
 use crate::{
@@ -8,7 +9,7 @@ use crate::{
 pub(super) fn emit_type(ty: Type) -> &'static str {
     match ty {
         Type::Bool => "bool",
-        Type::U32 => "u32",
+        Type::U8 | Type::U16 | Type::U32 => "u32",
         Type::I32 => "i32",
         Type::F32 => "f32",
     }
@@ -85,8 +86,39 @@ fn emit_node(graph: &Graph, node: Node) -> Option<String> {
     match node {
         Node::Arg(_) | Node::BufferLength { .. } | Node::Index | Node::Lit(_) => None,
         Node::Load { .. } => unreachable!("loads require a guarded statement"),
-        Node::Unary { op, arg } => Some(emit_unary(op, &operand(arg))),
-        Node::Binary { op, lhs, rhs } => Some(emit_binary(op, &operand(lhs), &operand(rhs))),
+        Node::Unary { op, arg } => {
+            let value = emit_unary(op, &operand(arg));
+            let Some(bits) = graph.get_node(arg).ty.packed_bits() else {
+                return Some(value);
+            };
+            let extra = 32 - bits;
+            Some(match op {
+                UnOp::Clz => format!("{value} - {extra}u"),
+                UnOp::Ctz => format!("min({value}, {bits}u)"),
+                UnOp::BitRev => format!("{value} >> {extra}u"),
+                UnOp::BitNot => format!("({value}) & {}u", (1u32 << bits) - 1),
+                _ => value,
+            })
+        }
+        Node::Binary { op, lhs, rhs } => {
+            let mut right = operand(rhs);
+            let bits = graph.get_node(lhs).ty.packed_bits();
+            if let Some(width) = bits
+                && matches!(op, BinOp::Shl | BinOp::Shr)
+            {
+                right = format!("({right} & {}u)", width - 1);
+            }
+            let value = emit_binary(op, &operand(lhs), &right);
+            Some(
+                if let Some(width) = bits
+                    && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl)
+                {
+                    format!("({value}) & {}u", (1u32 << width) - 1)
+                } else {
+                    value
+                },
+            )
+        }
         Node::Select {
             cond,
             accept,
@@ -134,7 +166,12 @@ fn emit_body(graph: &Graph, root: NodeId) -> (String, bool) {
             // select evaluates both operands, so guard the actual storage read
             writeln!(source, "    var v{dst} = {fallback};").unwrap();
             writeln!(source, "    if {index} < arg{binding} {{").unwrap();
-            writeln!(source, "        v{dst} = {input}[{index}];").unwrap();
+            writeln!(
+                source,
+                "        v{dst} = {};",
+                storage::load(node.ty, &input, &index)
+            )
+            .unwrap();
             writeln!(source, "    }}").unwrap();
         } else if let Some(expression) = emit_node(graph, node.node) {
             writeln!(source, "    let v{} = {expression};", id.index()).unwrap();
@@ -230,14 +267,28 @@ impl Transform {
         source
     }
 
-    pub(super) fn call(&self, count: usize) -> String {
-        let mut args = (0..count)
+    pub(super) fn call(&self, types: &[Type]) -> String {
+        self.map_call(types, None).1
+    }
+
+    // Only element inputs with the output's packing share its word index.
+    pub(super) fn map_call(&self, types: &[Type], word_bits: Option<u32>) -> (String, String) {
+        let mut loads = String::new();
+        let mut args = (0..types.len())
             .map(|index| {
                 let name = input_name(index);
                 if self.buffers.contains_key(&(index as u32)) {
+                    if storage::packed(types) {
+                        return format!("lengths.len{index}");
+                    }
                     format!("arrayLength(&{name})")
+                } else if let Some(bits) = word_bits
+                    && types[index].packed_bits() == Some(bits)
+                {
+                    write!(loads, "let word{index} = {name}[word];\n        ").unwrap();
+                    format!("extractBits(word{index}, slot * {bits}u, {bits}u)")
                 } else {
-                    format!("{name}[i]")
+                    storage::load(types[index], &name, "i")
                 }
             })
             .collect::<Vec<_>>();
@@ -246,7 +297,7 @@ impl Transform {
             args.push("i".into());
         }
 
-        format!("transform({})", args.join(", "))
+        (loads, format!("transform({})", args.join(", ")))
     }
 }
 

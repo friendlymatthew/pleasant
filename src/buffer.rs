@@ -30,7 +30,10 @@ impl<T: StorageType> Buffer<T> {
             .context("buffer size overflow")? as u64;
 
         // Keep empty storage bindable. The logical length still governs all operations.
-        let size = bytes.max(wgpu::COPY_BUFFER_ALIGNMENT);
+        let size = bytes
+            .max(1)
+            .checked_next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+            .context("buffer alignment overflow")?;
 
         ensure!(size <= limit);
 
@@ -74,9 +77,20 @@ impl<T: StorageType> Buffer<T> {
         );
 
         if !self.is_empty() {
-            self.gpu
-                .queue()
-                .write_buffer(&self.raw, 0, bytemuck::cast_slice(values));
+            let bytes = bytemuck::cast_slice(values);
+            let aligned = bytes.len() / 4 * 4;
+            if aligned != 0 {
+                self.gpu
+                    .queue()
+                    .write_buffer(&self.raw, 0, &bytes[..aligned]);
+            }
+            if aligned < bytes.len() {
+                let mut tail = [0; 4];
+                tail[..bytes.len() - aligned].copy_from_slice(&bytes[aligned..]);
+                self.gpu
+                    .queue()
+                    .write_buffer(&self.raw, aligned as u64, &tail);
+            }
         }
 
         Ok(())
@@ -120,7 +134,7 @@ impl<T: StorageType> Buffer<T> {
         bytemuck::cast_slice_mut(&mut values).copy_from_slice(
             &staging
                 .get_mapped_range(..)
-                .context("could not access the mapped buffer")?,
+                .context("could not access the mapped buffer")?[..self.len * size_of::<T>()],
         );
 
         staging.unmap();
@@ -144,4 +158,23 @@ fn create_buffer(
         })
     })
     .with_context(|| format!("failed to allocate {size} bytes for {label}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_buffers_align_only_the_final_word() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let values = (0..=255u8).chain([0, 255, 1]).collect::<Vec<_>>();
+        let bytes = gpu.upload(&values)?;
+        assert_eq!(bytes.raw().size(), 260);
+        assert_eq!(bytes.readback()?, values);
+
+        let halves = gpu.upload(&[65535u16, 0, 1234])?;
+        assert_eq!(halves.raw().size(), 8);
+        assert_eq!(halves.readback()?, [65535, 0, 1234]);
+        Ok(())
+    }
 }

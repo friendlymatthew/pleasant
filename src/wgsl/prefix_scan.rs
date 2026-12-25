@@ -1,4 +1,4 @@
-use super::{Transform, emit_inputs, emit_literal, emit_type};
+use super::{Transform, emit_inputs, emit_literal, emit_type, storage};
 use crate::{
     InputShape, StorageType, compiled::Kernel, monoid::SymbolicMonoid, prefix_scan::PrefixScanKind,
 };
@@ -12,34 +12,111 @@ pub(crate) fn emit_prefix_scan<I: InputShape, O: StorageType>(
 ) -> Kernel {
     let inputs = emit_inputs(I::TYPES);
     let binding = I::TYPES.len();
-    let totals_binding = binding + 1;
+    let lengths = storage::lengths(I::TYPES, 2);
+    let count = storage::count(I::TYPES, "input");
+    let declaration = storage::output(O::TYPE, "output", binding);
+    let totals = storage::output(O::TYPE, "totals", binding + 1);
+    let lanes = storage::lanes(O::TYPE);
     let output = emit_type(O::TYPE);
     let identity = emit_literal(monoid.identity.into());
     let combine = monoid.combine_wgsl();
 
     let (transform, value) = match transform {
-        Some(function) => (format!("{}\n", function.source), function.call(binding)),
-        None => (String::new(), "input[i]".into()),
+        Some(function) => (format!("{}\n", function.source), function.call(I::TYPES)),
+        None => (String::new(), storage::load(O::TYPE, "input", "i")),
     };
 
-    let store = match kind {
-        PrefixScanKind::Inclusive => "output[i] = scratch[lane];",
-        PrefixScanKind::Exclusive => {
-            "if lane == 0u {
+    let (load, store, total, limit, down_start, guard) = if let Some(bits) = O::TYPE.packed_bits() {
+        // Each thread scans one word locally. The shared tree scans word totals
+        // in independent segments, one per logical block of WIDTH elements.
+        let segment = WIDTH / lanes;
+        let prefix = match kind {
+            PrefixScanKind::Inclusive => {
+                "acc = combine(acc, value);\n        prefixes[slot] = acc;"
+            }
+            PrefixScanKind::Exclusive => {
+                "prefixes[slot] = acc;\n        acc = combine(acc, value);"
+            }
+        };
+        let load = format!(
+            r#"let word = block * WIDTH + lane;
+    let base = word * {lanes}u;
+    let count = {count};
+    var prefixes: array<u32, {lanes}>;
+    var acc = identity();
+    for (var slot = 0u; slot < {lanes}u; slot++) {{
+        let i = base + slot;
+        var value = identity();
+        if i < count {{
+            value = {value};
+        }}
+        {prefix}
+    }}
+    scratch[lane] = acc;"#
+        );
+        let store = format!(
+            r#"var offset = identity();
+        if lane % {segment}u != 0u {{
+            offset = scratch[lane - 1u];
+        }}
+        var result = 0u;
+        for (var slot = 0u; slot < {lanes}u; slot++) {{
+            if base + slot < count {{
+                result |= combine(offset, prefixes[slot]) << (slot * {bits}u);
+            }}
+        }}
+        output[word] = result;"#
+        );
+        (
+            load,
+            store,
+            storage::summaries(O::TYPE, segment, segment - 1),
+            format!("{segment}u"),
+            format!("{}u", segment / 4),
+            "base",
+        )
+    } else {
+        let load = format!(
+            r#"let i = block * WIDTH + lane;
+    let count = {count};
+
+    var value = identity();
+    if i < count {{
+        value = {value};
+    }}
+    scratch[lane] = value;"#
+        );
+        let store = match kind {
+            PrefixScanKind::Inclusive => "output[i] = scratch[lane];",
+            PrefixScanKind::Exclusive => {
+                "if lane == 0u {
             output[i] = identity();
         } else {
             output[i] = scratch[lane - 1u];
         }"
-        }
+            }
+        };
+        (
+            load,
+            store.into(),
+            "scratch[WIDTH - 1u]".into(),
+            "WIDTH".into(),
+            "WIDTH / 4u".into(),
+            "i",
+        )
+    };
+
+    let down_guard = if lanes == 1 {
+        "right < WIDTH".to_string()
+    } else {
+        format!("right < WIDTH && right % {}u >= stride", WIDTH / lanes)
     };
 
     // the Brent–Kung algorithm builds inclusive prefixes in shared memory
     let source = format!(
-        r#"{inputs}@group(0) @binding({binding})
-var<storage, read_write> output: array<{output}>;
+        r#"{inputs}{lengths}{declaration}
 
-@group(0) @binding({totals_binding})
-var<storage, read_write> totals: array<{output}>;
+{totals}
 
 const WIDTH = {WIDTH}u;
 var<workgroup> scratch: array<{output}, WIDTH>;
@@ -56,17 +133,10 @@ fn main(
     @builtin(local_invocation_index) lane: u32,
 ) {{
     let block = group.y * grid.x + group.x;
-    let i = block * WIDTH + lane;
-    let count = arrayLength(&input);
-
-    var value = identity();
-    if i < count {{
-        value = {value};
-    }}
-    scratch[lane] = value;
+    {load}
     workgroupBarrier();
 
-    for (var stride = 1u; stride < WIDTH; stride *= 2u) {{
+    for (var stride = 1u; stride < {limit}; stride *= 2u) {{
         let right = (lane + 1u) * 2u * stride - 1u;
         if right < WIDTH {{
             scratch[right] = combine(scratch[right - stride], scratch[right]);
@@ -74,20 +144,20 @@ fn main(
         workgroupBarrier();
     }}
 
-    for (var stride = WIDTH / 4u; stride > 0u; stride /= 2u) {{
+    for (var stride = {down_start}; stride > 0u; stride /= 2u) {{
         let right = (lane * 2u + 3u) * stride - 1u;
-        if right < WIDTH {{
+        if {down_guard} {{
             scratch[right] = combine(scratch[right - stride], scratch[right]);
         }}
         workgroupBarrier();
     }}
 
-    if i < count {{
+    if {guard} < count {{
         {store}
     }}
 
-    if lane == 0u && i < count {{
-        totals[block] = scratch[WIDTH - 1u];
+    if lane == 0u && {guard} < count {{
+        totals[block] = {total};
     }}
 }}
 "#
@@ -98,34 +168,57 @@ fn main(
         inputs: I::TYPES.to_vec(),
         outputs: vec![O::TYPE, O::TYPE],
         workgroup_size: WIDTH,
-        items_per_thread: 1,
+        items_per_thread: lanes,
+        blocks_per_workgroup: lanes,
     }
 }
 
 pub(crate) fn emit_propagate<T: StorageType>(monoid: &SymbolicMonoid<T>) -> Kernel {
     let ty = emit_type(T::TYPE);
+    let lengths = storage::lengths(T::TYPES, 1);
+    let count = storage::count(T::TYPES, "output");
+    let declaration = storage::output(T::TYPE, "output", 1);
+    let offset = storage::load(T::TYPE, "offsets", "block");
+    let lanes = storage::lanes(T::TYPE);
+    let threads = WIDTH / lanes;
+    let body = if let Some(bits) = T::TYPE.packed_bits() {
+        let store = storage::word_store(
+            bits,
+            &count,
+            &format!("let offset = {offset};\n        let current = output[word];\n        "),
+            &format!("combine(offset, extractBits(current, slot * {bits}u, {bits}u))"),
+        );
+        format!(
+            r#"let word = block * {threads}u + lane;
+    if block == 0u {{ return; }}
+    {store}"#
+        )
+    } else {
+        format!(
+            r#"let i = block * {WIDTH}u + lane;
+
+    if block > 0u && i < {count} {{
+        output[i] = combine({offset}, output[i]);
+    }}"#
+        )
+    };
     let combine = monoid.combine_wgsl();
 
     let source = format!(
         r#"@group(0) @binding(0)
 var<storage, read> offsets: array<{ty}>;
 
-@group(0) @binding(1)
-var<storage, read_write> output: array<{ty}>;
+{lengths}{declaration}
 
 {combine}
-@compute @workgroup_size({WIDTH})
+@compute @workgroup_size({threads})
 fn main(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(num_workgroups) grid: vec3<u32>,
     @builtin(local_invocation_index) lane: u32,
 ) {{
     let block = group.y * grid.x + group.x;
-    let i = block * {WIDTH}u + lane;
-
-    if block > 0u && i < arrayLength(&output) {{
-        output[i] = combine(offsets[block], output[i]);
-    }}
+    {body}
 }}
 "#
     );
@@ -134,8 +227,9 @@ fn main(
         source,
         inputs: vec![T::TYPE],
         outputs: vec![T::TYPE],
-        workgroup_size: WIDTH,
-        items_per_thread: 1,
+        workgroup_size: threads,
+        items_per_thread: lanes,
+        blocks_per_workgroup: 1,
     }
 }
 

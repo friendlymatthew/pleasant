@@ -28,6 +28,17 @@ impl From<bool> for Lit {
     }
 }
 
+impl From<u8> for Lit {
+    fn from(value: u8) -> Self {
+        Self::U32(value.into())
+    }
+}
+impl From<u16> for Lit {
+    fn from(value: u16) -> Self {
+        Self::U32(value.into())
+    }
+}
+
 impl From<u32> for Lit {
     fn from(value: u32) -> Self {
         Self::U32(value)

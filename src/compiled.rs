@@ -16,6 +16,9 @@ pub(crate) struct Kernel {
     pub outputs: Vec<Type>,
     pub workgroup_size: u32,
     pub items_per_thread: u32,
+    // Scans and reductions produce one summary per logical block. A workgroup
+    // owns enough adjacent blocks to write a complete word of summaries.
+    pub blocks_per_workgroup: u32,
 }
 
 pub(crate) fn checked_block_size(workgroup_size: u32, items_per_thread: u32) -> u32 {
@@ -29,7 +32,7 @@ pub(crate) fn checked_block_size(workgroup_size: u32, items_per_thread: u32) -> 
 
 impl Kernel {
     pub(crate) fn block_size(&self) -> u32 {
-        checked_block_size(self.workgroup_size, self.items_per_thread)
+        checked_block_size(self.workgroup_size, self.items_per_thread) / self.blocks_per_workgroup
     }
 }
 
@@ -72,11 +75,11 @@ impl CompiledKernel {
         let device = gpu.device();
         let grid = linear_grid(
             len,
-            self.kernel.block_size(),
+            checked_block_size(self.kernel.workgroup_size, self.kernel.items_per_thread),
             device.limits().max_compute_workgroups_per_dimension,
         )?;
 
-        let entries = input
+        let mut entries = input
             .iter()
             .map(|item| item.raw)
             .chain(outputs.iter().map(|buffer| buffer.raw()))
@@ -86,6 +89,28 @@ impl CompiledKernel {
                 resource: buffer.as_entire_binding(),
             })
             .collect::<Vec<_>>();
+
+        // Packed words include padding. Supply the dispatch and logical input lengths.
+        let params_buffer;
+        if input.iter().any(|item| item.ty.packed_bits().is_some()) {
+            use wgpu::util::DeviceExt;
+
+            let mut lengths = vec![u32::try_from(len)?];
+            for item in input {
+                lengths.push(u32::try_from(item.len)?);
+            }
+            params_buffer = capture_errors(device, || {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("pleasant dispatch parameters"),
+                    contents: bytemuck::cast_slice(&lengths),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                })
+            })?;
+            entries.push(wgpu::BindGroupEntry {
+                binding: entries.len() as u32,
+                resource: params_buffer.as_entire_binding(),
+            });
+        }
 
         let bindings = capture_errors(device, || {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -167,6 +192,8 @@ impl<O: StorageType> CompiledOperation<O> {
             } => {
                 let prepare = match summarize.kernel.inputs[0] {
                     Type::I32 => prepare_find_previous::<i32, O>,
+                    Type::U8 => prepare_find_previous::<u8, O>,
+                    Type::U16 => prepare_find_previous::<u16, O>,
                     Type::U32 => prepare_find_previous::<u32, O>,
                     Type::F32 => prepare_find_previous::<f32, O>,
                     Type::Bool => unreachable!("booleans cannot be stored"),
@@ -1098,6 +1125,54 @@ mod tests {
 
         assert_eq!(compiled.wgsl().collect::<Vec<_>>(), [pipeline.wgsl()]);
 
+        Ok(())
+    }
+
+    #[test]
+    fn packed_maps_preserve_width_and_replace_existing_words() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let values = (0..=255u8).chain([0, 255, 1]).collect::<Vec<_>>();
+        let input = gpu.upload(&values)?;
+        let output = gpu.upload(&vec![255u8; values.len()])?;
+        let map = Pipeline::<u8>::new()
+            .map(|x| x + 1)
+            .map(|x| x.reverse_bits() ^ x.leading_zeros() ^ x.trailing_zeros() ^ (x >> 9))
+            .compile(&gpu)?;
+        map.run_into(&input, &output)?;
+        assert_eq!(
+            output.readback()?,
+            values
+                .iter()
+                .map(|x| {
+                    let y = x.wrapping_add(1);
+                    y.reverse_bits() ^ y.leading_zeros() as u8 ^ y.trailing_zeros() as u8 ^ (y >> 1)
+                })
+                .collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn packed_words_cover_tails_and_keep_logical_indices() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let map = Pipeline::<u8>::new()
+            .zip::<u16>()
+            .enumerate()
+            .map(|(i, (x, y))| i.eq(1024).select(77u8, y.eq(99).select(x, 0)))
+            .compile(&gpu)?;
+        let shader = map.wgsl().next().unwrap();
+        assert!(!shader.contains("atomic"));
+        assert_eq!(shader.matches("output[word] =").count(), 1);
+        assert_eq!(shader.matches("input[word]").count(), 1);
+        for len in [0, 1, 2, 3, 4, 1023, 1024, 1025, 1026, 1027] {
+            let bytes = gpu.upload(&vec![42u8; len])?;
+            let flags = gpu.upload(&vec![99u16; len])?;
+            let mut expected = vec![42u8; len];
+            if len > 1024 {
+                expected[1024] = 77;
+            }
+            assert_eq!(map.run((&bytes, &flags))?.readback()?, expected);
+        }
         Ok(())
     }
 }

@@ -3,6 +3,7 @@ mod find_previous;
 mod map;
 mod prefix_scan;
 mod reduce;
+mod storage;
 
 pub(crate) use emit::{Transform, emit_function, emit_transform};
 use emit::{emit_inputs, emit_literal, emit_type};

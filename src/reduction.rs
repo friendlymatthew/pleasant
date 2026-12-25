@@ -251,4 +251,32 @@ mod tests {
         }
         ");
     }
+
+    #[test]
+    fn packed_u16_reduction_wraps_across_blocks() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let values = (0..4101)
+            .map(|i| (i % 7) as u16 * 10000)
+            .collect::<Vec<_>>();
+        let input = gpu.upload(&values)?;
+        let reduction = Pipeline::<u16>::new().reduce(Sum).compile(&gpu)?;
+        assert!(reduction.wgsl().all(|s| !s.contains("atomic")));
+        let sum = values.into_iter().fold(0u16, u16::wrapping_add);
+        assert_eq!(reduction.run(&input)?.readback()?, [sum]);
+        Ok(())
+    }
+
+    #[test]
+    fn packed_u8_reduction_wraps_across_blocks() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let values = (0..65539)
+            .map(|i| ((i * 37 + i / 29) % 251) as u8)
+            .collect::<Vec<_>>();
+        let input = gpu.upload(&values)?;
+        let reduction = Pipeline::<u8>::new().reduce(Sum).compile(&gpu)?;
+        assert!(reduction.wgsl().all(|s| !s.contains("atomic")));
+        let sum = values.into_iter().fold(0u8, u8::wrapping_add);
+        assert_eq!(reduction.run(&input)?.readback()?, [sum]);
+        Ok(())
+    }
 }

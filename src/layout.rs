@@ -28,9 +28,25 @@ impl KernelLayout {
             .then_some(self.inputs.len() + self.outputs.len())
     }
 
+    // counts follow the storage slots and optional packed length metadata
+    pub(crate) fn dynamic_slots(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let first =
+            self.inputs.len() + self.outputs.len() + usize::from(self.lengths_binding().is_some());
+
+        self.inputs
+            .iter()
+            .enumerate()
+            .filter(|(_, input)| input.dynamic())
+            .enumerate()
+            .map(move |(offset, (slot, _))| (slot, first + offset))
+    }
+
     #[cfg(test)]
     pub(crate) fn binding_count(&self) -> usize {
-        self.inputs.len() + self.outputs.len() + usize::from(self.lengths_binding().is_some())
+        self.inputs.len()
+            + self.outputs.len()
+            + usize::from(self.lengths_binding().is_some())
+            + self.dynamic_slots().count()
     }
 
     fn validate<O: StorageType>(
@@ -89,6 +105,10 @@ impl KernelLayout {
             .map(|item| item.raw)
             .chain(outputs.iter().map(|buffer| buffer.raw()))
             .chain(params.as_ref())
+            .chain(
+                self.dynamic_slots()
+                    .map(|(slot, _)| input[slot].count.expect("dynamic input count")),
+            )
             .enumerate()
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
                 binding: binding as u32,
@@ -119,6 +139,7 @@ impl KernelLayout {
             .map(|_| Storage { read_only: true })
             .chain(self.outputs.iter().map(|_| Storage { read_only: false }))
             .chain(self.lengths_binding().map(|_| Uniform))
+            .chain(self.dynamic_slots().map(|_| Uniform))
             .enumerate()
             .map(|(binding, ty)| wgpu::BindGroupLayoutEntry {
                 binding: binding as u32,

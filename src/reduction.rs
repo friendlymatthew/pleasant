@@ -136,8 +136,8 @@ impl<O: StorageType> Reduction<O> {
 }
 
 impl<O: StorageType> Operation<O> for Reduction<O> {
-    fn output_len(&self, _: usize) -> usize {
-        1
+    fn output_length(&self) -> crate::graph::OutputLength {
+        crate::graph::OutputLength::Fixed(1)
     }
 
     fn prepare(&self, gpu: &Gpu, input: &[BoundInput<'_>], output: &Buffer<O>) -> Result<Commands> {

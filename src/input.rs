@@ -12,20 +12,37 @@ use std::rc::Rc;
 pub enum InputBinding {
     Element(Type),
     Buffer(Type),
+    DynamicElement(Type),
+    DynamicBuffer(Type),
 }
 
 impl InputBinding {
+    pub(crate) fn dynamic(self) -> bool {
+        matches!(self, Self::DynamicElement(_) | Self::DynamicBuffer(_))
+    }
+
+    pub(crate) fn element(ty: Type, dynamic: bool) -> Self {
+        if dynamic {
+            Self::DynamicElement(ty)
+        } else {
+            Self::Element(ty)
+        }
+    }
+
     // lookup arguments pass the logical length to the transform
     pub(crate) fn argument_type(self) -> Type {
         match self {
-            Self::Element(ty) => ty,
-            Self::Buffer(_) => Type::U32,
+            Self::Element(ty) | Self::DynamicElement(ty) => ty,
+            Self::Buffer(_) | Self::DynamicBuffer(_) => Type::U32,
         }
     }
 
     pub(crate) fn ty(self) -> Type {
         match self {
-            Self::Element(ty) | Self::Buffer(ty) => ty,
+            Self::Element(ty)
+            | Self::Buffer(ty)
+            | Self::DynamicElement(ty)
+            | Self::DynamicBuffer(ty) => ty,
         }
     }
 }
@@ -38,9 +55,13 @@ pub(crate) struct Input<'a> {
 }
 
 impl<'a> Input<'a> {
-    pub(crate) fn element<T: StorageType>(buffer: &'a Buffer<T>) -> Self {
+    pub(crate) fn element<T: StorageType>(buffer: &'a Buffer<T, impl crate::Length>) -> Self {
+        Self::from_source::<T>(Source::Buffer(&buffer.allocation))
+    }
+
+    pub(crate) fn from_source<T: StorageType>(source: Source<'a>) -> Self {
         Self {
-            source: Source::Buffer(&buffer.allocation),
+            source,
             binding: InputBinding::Element(T::TYPE),
         }
     }
@@ -49,10 +70,7 @@ impl<'a> Input<'a> {
         inputs: Rc<[Self]>,
         operation: impl Operation<T> + 'a,
     ) -> Self {
-        Self {
-            source: Source::deferred(ProducerId::new(), inputs, operation),
-            binding: InputBinding::Element(T::TYPE),
-        }
+        Self::from_source::<T>(Source::deferred(ProducerId::new(), inputs, operation))
     }
 
     pub(crate) fn source(&self) -> &Source<'a> {
@@ -86,6 +104,7 @@ impl<'a> Input<'a> {
 #[derive(Clone, Copy)]
 pub struct BoundInput<'a> {
     pub(crate) raw: &'a wgpu::Buffer,
+    pub(crate) count: Option<&'a wgpu::Buffer>,
     pub(crate) binding: InputBinding,
     pub(crate) len: usize,
 }
@@ -98,6 +117,7 @@ impl<'a> BoundInput<'a> {
     pub(crate) fn new<T: StorageType>(buffer: &'a Buffer<T>) -> Self {
         Self {
             raw: buffer.raw(),
+            count: None,
             binding: InputBinding::Element(T::TYPE),
             len: buffer.len(),
         }
@@ -109,7 +129,7 @@ pub(crate) fn bind<'a>(
     buffers: &'a [(Allocation, InputBinding)],
 ) -> Result<Vec<BoundInput<'a>>> {
     ensure!(!buffers.is_empty(), "invalid input count");
-    let len = buffers[0].0.len;
+    let len = buffers[0].0.capacity;
     buffers
         .iter()
         .enumerate()
@@ -123,20 +143,39 @@ pub(crate) fn bind<'a>(
                 buffer.ty == binding.ty(),
                 "input {i} has an unexpected element type"
             );
-            match binding {
-                InputBinding::Element(_) => ensure!(
-                    buffer.len == len,
-                    "zip requires equal lengths, input {i} has {} elements, expected {len}",
-                    buffer.len
-                ),
-                InputBinding::Buffer(_) => {
-                    ensure!(buffer.len != 0, "lookup buffers must be nonempty")
+            let count = buffer.count.as_ref().map(|value| value.raw());
+            let binding = match binding {
+                InputBinding::Element(ty) => {
+                    ensure!(
+                        buffer.capacity == len,
+                        "zip requires equal lengths, input {i} has {} elements, expected {len}",
+                        buffer.capacity
+                    );
+                    ensure!(
+                        count == buffers[0].0.count.as_ref().map(|value| value.raw()),
+                        "dynamic zip requires a shared length source"
+                    );
+
+                    // zipped inputs share the first element count
+                    InputBinding::element(ty, i == 0 && count.is_some())
                 }
-            }
+                InputBinding::Buffer(ty) if count.is_some() => InputBinding::DynamicBuffer(ty),
+                InputBinding::Buffer(_) => {
+                    ensure!(
+                        buffer.capacity != 0 || (len == 0 && buffers[0].0.count.is_some()),
+                        "lookup buffers must be nonempty"
+                    );
+
+                    binding
+                }
+                _ => unreachable!("dynamic slots are assigned during binding"),
+            };
+
             Ok(BoundInput {
+                count,
                 raw: &buffer.raw,
                 binding,
-                len: buffer.len,
+                len: buffer.capacity,
             })
         })
         .collect()

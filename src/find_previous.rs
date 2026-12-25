@@ -65,6 +65,7 @@ impl<O: StorageType> FindPrevious<O> {
     }
 
     fn kernels(&self, inputs: Vec<InputBinding>) -> (Option<Kernel>, Kernel, Kernel) {
+        let dynamic = inputs[0].dynamic();
         let transform = (inputs.len() != 1 || !self.expression.is_identity())
             .then(|| self.expression.kernel(inputs));
         let config = ReduceConfig {
@@ -72,7 +73,7 @@ impl<O: StorageType> FindPrevious<O> {
             items_per_thread: 1,
         };
         let summarize = wgsl::emit_reduce(&self.monoid, None, config);
-        let search = wgsl::emit_find_previous::<O>(&self.predicate_wgsl());
+        let search = wgsl::emit_find_previous::<O>(&self.predicate_wgsl(), dynamic);
         (transform, summarize, search)
     }
 }
@@ -96,7 +97,12 @@ impl<T: StorageType> Operation<u32> for FindPrevious<T> {
             dispatches.push(transform.prepare_dispatch(gpu, input, &mapped)?);
             BoundInput::new(&mapped)
         } else {
-            input[0]
+            // summaries only queried for complete blocks preceding a valid position
+            BoundInput {
+                binding: InputBinding::Element(T::TYPE),
+                count: None,
+                ..input[0]
+            }
         };
 
         // the top level fits in one block and never needs a summary of its own
@@ -114,6 +120,9 @@ impl<T: StorageType> Operation<u32> for FindPrevious<T> {
             dispatches.push(summarize.prepare_dispatch(gpu, &[bindings[level]], summaries)?);
             bindings[level + 1] = BoundInput::new(summaries);
         }
+
+        bindings[0].count = input[0].count;
+        bindings[0].binding = InputBinding::element(T::TYPE, input[0].count.is_some());
 
         dispatches.push(search.prepare_dispatch(gpu, &bindings, output)?);
 

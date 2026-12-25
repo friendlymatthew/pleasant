@@ -323,9 +323,10 @@ impl Transform {
         for (index, &input) in self.inputs.iter().enumerate() {
             let name = storage::input_name("input", index);
             let arg = match input {
+                InputBinding::DynamicBuffer(_) => format!("count{index}"),
                 InputBinding::Buffer(_) if has_lengths => format!("lengths.len{index}"),
                 InputBinding::Buffer(_) => format!("arrayLength(&{name})"),
-                InputBinding::Element(ty)
+                InputBinding::Element(ty) | InputBinding::DynamicElement(ty)
                     if let Some(bits) = word_bits
                         && ty.packed_bits() == Some(bits) =>
                 {
@@ -336,7 +337,9 @@ impl Transform {
                         format!("extractBits(word{index}, slot * {bits}u, {bits}u)"),
                     )
                 }
-                InputBinding::Element(ty) => storage::load(ty, &name, "i"),
+                InputBinding::Element(ty) | InputBinding::DynamicElement(ty) => {
+                    storage::load(ty, &name, "i")
+                }
             };
 
             args.push(arg);

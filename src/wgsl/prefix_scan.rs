@@ -17,6 +17,12 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
     let bindings = storage::bindings(&layout, "input", &["output", "totals"]);
     let count = storage::count(&layout, "input");
 
+    let capacity = if layout.inputs[0].dynamic() {
+        storage::capacity(&layout, "input")
+    } else {
+        "count".into()
+    };
+
     let lanes = storage::lanes(O::TYPE);
     let output = emit_type(O::TYPE);
     let identity = emit_literal(monoid.identity.into());
@@ -154,7 +160,7 @@ fn main(
         {store}
     }}
 
-    if lane == 0u && {guard} < count {{
+    if lane == 0u && {guard} < {capacity} {{
         totals[block] = {total};
     }}
 }}

@@ -45,10 +45,16 @@ impl<O: Clone> ComputeGraph<O> {
     }
 }
 
+pub(crate) enum OutputLength {
+    Inherit,
+    Fixed(usize),
+    Compact,
+}
+
 /// prepare one stage after its input buffers and destination are known
 pub(crate) trait Operation<T: StorageType> {
-    fn output_len(&self, input_len: usize) -> usize {
-        input_len
+    fn output_length(&self) -> OutputLength {
+        OutputLength::Inherit
     }
 
     fn prepare(&self, gpu: &Gpu, inputs: &[BoundInput<'_>], output: &Buffer<T>)
@@ -175,7 +181,17 @@ impl ComputeGraphBuilder {
                 .all(|input| Some(input.raw) != self.destination.as_ref()),
             "a stream requires distinct input and output buffers"
         );
-        let expected = operation.output_len(inputs[0].len);
+
+        let (expected, count) = match operation.output_length() {
+            OutputLength::Inherit => (inputs[0].len, resolved[0].0.count.clone()),
+            OutputLength::Fixed(len) => (len, None),
+            OutputLength::Compact => {
+                let count = Buffer::<u32>::allocate(&self.gpu, 1, wgpu::BufferUsages::UNIFORM)?;
+
+                (inputs[0].len, Some(std::sync::Arc::new(count)))
+            }
+        };
+
         let output = if let Some(output) = destination {
             ensure!(
                 output.belongs_to(&self.gpu),
@@ -188,7 +204,10 @@ impl ComputeGraphBuilder {
             );
             output.clone()
         } else {
-            Buffer::zeros(&self.gpu, expected)?
+            let mut output = Buffer::zeros(&self.gpu, expected)?;
+            output.allocation.count = count;
+
+            output
         };
         if !output.is_empty() {
             self.push(operation.prepare(&self.gpu, &inputs, &output)?);

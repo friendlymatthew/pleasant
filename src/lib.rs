@@ -12,6 +12,7 @@ mod expression;
 mod find_previous;
 mod gpu;
 mod graph;
+mod indices;
 mod input;
 mod ir;
 mod layout;
@@ -26,7 +27,7 @@ mod wgsl;
 
 use expression::Expression;
 
-pub use buffer::Buffer;
+pub use buffer::{Buffer, Dynamic, Fixed, Length};
 pub use buffer_expr::{BufferExpr, OptionExpr};
 pub use expr::Expr;
 pub use gpu::Gpu;

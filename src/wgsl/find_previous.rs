@@ -10,8 +10,11 @@ use crate::{
     types::Type,
 };
 
-pub(crate) fn emit_find_previous<T: StorageType>(predicate: &str) -> Kernel {
-    let layout = KernelLayout::new(&[InputBinding::Element(T::TYPE); LEVELS], &[Type::U32]);
+pub(crate) fn emit_find_previous<T: StorageType>(predicate: &str, dynamic: bool) -> Kernel {
+    let mut inputs = [InputBinding::Element(T::TYPE); LEVELS];
+    inputs[0] = InputBinding::element(T::TYPE, dynamic);
+
+    let layout = KernelLayout::new(&inputs, &[Type::U32]);
     let bindings = storage::bindings(&layout, "input", &["output"]);
     let count = storage::count(&layout, "input");
     let ty = emit_type(T::TYPE);
@@ -103,7 +106,7 @@ mod tests {
     #[test]
     fn signed_previous_smaller() {
         let search = Expression::<i32>::new().find_previous(monoid::MinI32, |a, b| a.lt(b));
-        let kernel = emit_find_previous::<i32>(&search.predicate_wgsl());
+        let kernel = emit_find_previous::<i32>(&search.predicate_wgsl(), false);
 
         let module = naga::front::wgsl::parse_str(&kernel.source).unwrap();
         Validator::new(ValidationFlags::all(), Capabilities::empty())

@@ -1,5 +1,8 @@
 use anyhow::{Context, Result, ensure};
-use std::{marker::PhantomData, sync::mpsc};
+use std::{
+    marker::PhantomData,
+    sync::{Arc, mpsc},
+};
 
 use crate::{
     Gpu, Stream,
@@ -8,7 +11,50 @@ use crate::{
 };
 use wgpu::BufferUsages;
 
-/// a fixed-length gpu buffer shared by its handles and compiled graphs
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// a stream or buffer whose length is known on the host
+#[derive(Debug, Clone, Copy)]
+pub struct Fixed;
+
+/// a stream or buffer whose logical length is computed on the gpu
+///
+/// use `read_len()` to explicitly wait for the logical length
+///
+/// ```compile_fail,E0599
+/// fn length(b: &pleasant::Buffer<u32, pleasant::Dynamic>) {
+///     let _ = b.len();
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// fn overwrite(b: &pleasant::Buffer<u32, pleasant::Dynamic>) {
+///     let _ = b.copy_from_slice(&[1]);
+/// }
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct Dynamic;
+
+impl sealed::Sealed for Fixed {}
+impl sealed::Sealed for Dynamic {}
+
+/// the length marker carried by length-preserving stream operations
+pub trait Length: sealed::Sealed + Copy + 'static {
+    #[doc(hidden)]
+    const DYNAMIC: bool;
+}
+
+impl Length for Fixed {
+    const DYNAMIC: bool = false;
+}
+
+impl Length for Dynamic {
+    const DYNAMIC: bool = true;
+}
+
+/// a gpu buffer shared by its handles and compiled graphs
 ///
 /// `Buffer<bool>` stores 32 flags per gpu word, starting with the least significant bit
 /// lengths, indices and host slices always refer to individual flags
@@ -26,16 +72,17 @@ use wgpu::BufferUsages;
 /// # }
 /// ```
 #[derive(Debug, Clone)]
-pub struct Buffer<T: StorageType> {
+pub struct Buffer<T: StorageType, L: Length = Fixed> {
     pub(crate) allocation: Allocation,
-    marker: PhantomData<T>,
+    marker: PhantomData<(T, L)>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct Allocation {
     pub(crate) gpu: Gpu,
     pub(crate) raw: wgpu::Buffer,
-    pub(crate) len: usize,
+    pub(crate) capacity: usize,
+    pub(crate) count: Option<Arc<Buffer<u32>>>,
     pub(crate) ty: Type,
 }
 
@@ -50,24 +97,16 @@ impl Allocation {
 }
 
 impl<T: StorageType> Buffer<T> {
-    /// start a lazy stream over this buffer
-    ///
-    /// ```
-    /// # fn main() -> anyhow::Result<()> {
-    /// use pleasant::{Buffer, Gpu};
-    /// let gpu = Gpu::new()?;
-    /// let input = Buffer::from_slice(&gpu, &[1u32, 2])?;
-    /// let graph = input.iter().map(|x| x + 1).compile()?;
-    /// let output = graph.run()?;
-    /// assert_eq!(output.to_vec()?, [2, 3]);
-    /// input.copy_from_slice(&[4, 5])?;
-    /// let output = graph.run()?;
-    /// assert_eq!(output.to_vec()?, [5, 6]);
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn iter(&self) -> Stream<'_, T> {
-        Stream::from_buffer(self)
+    pub(crate) fn with_length<L: Length>(self) -> Result<Buffer<T, L>> {
+        ensure!(
+            self.allocation.count.is_some() == L::DYNAMIC,
+            "unexpected length kind"
+        );
+
+        Ok(Buffer {
+            allocation: self.allocation,
+            marker: PhantomData,
+        })
     }
 
     /// copy a slice into a new gpu buffer
@@ -79,6 +118,10 @@ impl<T: StorageType> Buffer<T> {
 
     /// create a buffer of the requested length with all elements set to zero
     pub fn zeros(gpu: &Gpu, len: usize) -> Result<Self> {
+        Self::allocate(gpu, len, BufferUsages::empty())
+    }
+
+    pub(crate) fn allocate(gpu: &Gpu, len: usize, extra: BufferUsages) -> Result<Self> {
         let limits = gpu.device().limits();
         let limit = limits
             .max_buffer_size
@@ -92,7 +135,7 @@ impl<T: StorageType> Buffer<T> {
         } as u64;
 
         let size = bytes
-            .max(1)
+            .max(size_of::<T>() as u64)
             .checked_next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
             .context("buffer alignment overflow")?;
 
@@ -102,7 +145,7 @@ impl<T: StorageType> Buffer<T> {
             gpu.device(),
             "pleasant storage",
             size,
-            BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
+            BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST | extra,
         )?;
 
         Ok(Self {
@@ -110,35 +153,28 @@ impl<T: StorageType> Buffer<T> {
                 ty: T::TYPE,
                 gpu: gpu.clone(),
                 raw,
-                len,
+                capacity: len,
+                count: None,
             },
             marker: PhantomData,
         })
     }
 
-    pub(crate) fn belongs_to(&self, gpu: &Gpu) -> bool {
-        self.allocation.gpu.device() == gpu.device()
-    }
-
     pub fn len(&self) -> usize {
-        self.allocation.len
+        self.allocation.capacity
     }
 
     pub fn is_empty(&self) -> bool {
-        self.allocation.len == 0
-    }
-
-    pub fn raw(&self) -> &wgpu::Buffer {
-        &self.allocation.raw
+        self.allocation.capacity == 0
     }
 
     /// queue a full replacement of the contents without changing the allocation
     /// the slice length must equal the buffer length
     pub fn copy_from_slice(&self, values: &[T]) -> Result<()> {
         ensure!(
-            values.len() == self.allocation.len,
+            values.len() == self.allocation.capacity,
             "expected {} elements, received {}",
-            self.allocation.len,
+            self.allocation.capacity,
             values.len()
         );
 
@@ -183,25 +219,80 @@ impl<T: StorageType> Buffer<T> {
 
         Ok(())
     }
+}
 
-    /// copy the contents to a new host vector and wait for the transfer to complete
+impl<T: StorageType> Buffer<T, Dynamic> {
+    /// read the current element count from the gpu and wait for the transfer
+    pub fn read_len(&self) -> Result<usize> {
+        let count = self.allocation.count.as_ref().expect("dynamic length");
+        let len = count.to_vec()?[0] as usize;
+
+        ensure!(len <= self.capacity(), "gpu count exceeds capacity");
+
+        Ok(len)
+    }
+}
+
+impl<T: StorageType, L: Length> Buffer<T, L> {
+    /// the maximum number of elements this allocation can hold
+    pub fn capacity(&self) -> usize {
+        self.allocation.capacity
+    }
+
+    /// start a lazy stream over this buffer
+    ///
+    /// ```
+    /// # fn main() -> anyhow::Result<()> {
+    /// use pleasant::{Buffer, Gpu};
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[1u32, 2])?;
+    /// let graph = input.iter().map(|x| x + 1).compile()?;
+    /// let output = graph.run()?;
+    /// assert_eq!(output.to_vec()?, [2, 3]);
+    /// input.copy_from_slice(&[4, 5])?;
+    /// let output = graph.run()?;
+    /// assert_eq!(output.to_vec()?, [5, 6]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn iter(&self) -> Stream<'_, T, L> {
+        Stream::from_buffer(self)
+    }
+
+    pub(crate) fn belongs_to(&self, gpu: &Gpu) -> bool {
+        self.allocation.gpu.device() == gpu.device()
+    }
+
+    /// access the full allocation, including unspecified data beyond the logical length
+    pub fn raw(&self) -> &wgpu::Buffer {
+        &self.allocation.raw
+    }
+
+    /// stage the full allocation and decode only the valid prefix
+    /// dynamic buffers transfer the count alongside the data in a single wait
     pub fn to_vec(&self) -> Result<Vec<T>> {
-        if self.is_empty() {
+        if self.capacity() == 0 {
             return Ok(Vec::new());
         }
 
         let device = self.allocation.gpu.device();
         let size = self.allocation.raw.size();
+        let count = self.allocation.count.as_deref();
+        let staging_size = size + if count.is_some() { 4 } else { 0 };
 
         let staging = create_buffer(
             device,
             "pleasant readback",
-            size,
+            staging_size,
             BufferUsages::MAP_READ | BufferUsages::COPY_DST,
         )?;
 
         self.allocation.gpu.submit(|encoder| {
             encoder.copy_buffer_to_buffer(&self.allocation.raw, 0, &staging, 0, size);
+
+            if let Some(count) = count {
+                encoder.copy_buffer_to_buffer(count.raw(), 0, &staging, size, 4);
+            }
         })?;
 
         let (tx, rx) = mpsc::channel();
@@ -223,11 +314,20 @@ impl<T: StorageType> Buffer<T> {
                 .get_mapped_range(..)
                 .context("could not access the mapped buffer")?;
 
+            let (bytes, suffix) = bytes.split_at(size as usize);
+            let len = if suffix.is_empty() {
+                self.capacity()
+            } else {
+                bytemuck::pod_read_unaligned::<u32>(suffix) as usize
+            };
+
+            ensure!(len <= self.capacity(), "gpu count exceeds capacity");
+
             if T::TYPE == Type::Bool {
                 // decode each bit before constructing a rust boolean
-                let words = bytemuck::cast_slice::<u8, u32>(&bytes);
+                let words = bytemuck::cast_slice::<u8, u32>(bytes);
 
-                (0..self.len())
+                (0..len)
                     .map(|i| {
                         let bit = ((words[i / 32] >> (i % 32)) & 1) as u8;
 
@@ -235,7 +335,7 @@ impl<T: StorageType> Buffer<T> {
                     })
                     .collect()
             } else {
-                bytemuck::checked::cast_slice(&bytes[..self.len() * size_of::<T>()]).to_vec()
+                bytemuck::checked::cast_slice(&bytes[..len * size_of::<T>()]).to_vec()
             }
         };
 

@@ -71,6 +71,14 @@ pub(super) fn bindings(layout: &KernelLayout, first: &str, outputs: &[&str]) -> 
         .unwrap();
     }
 
+    for (slot, binding) in layout.dynamic_slots() {
+        writeln!(
+            source,
+            "@group(0) @binding({binding})\nvar<uniform> count{slot}: u32;\n"
+        )
+        .unwrap();
+    }
+
     for (index, name) in outputs.iter().enumerate() {
         if index > 0 {
             source.push_str("\n\n");
@@ -86,6 +94,14 @@ pub(super) fn bindings(layout: &KernelLayout, first: &str, outputs: &[&str]) -> 
 }
 
 pub(super) fn count(layout: &KernelLayout, name: &str) -> String {
+    if layout.inputs[0].dynamic() {
+        "count0".into()
+    } else {
+        capacity(layout, name)
+    }
+}
+
+pub(super) fn capacity(layout: &KernelLayout, name: &str) -> String {
     if layout.lengths_binding().is_some() {
         "lengths.count".into()
     } else {

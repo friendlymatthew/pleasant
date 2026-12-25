@@ -1,5 +1,5 @@
 use crate::{
-    Buffer, ComputeGraph, Expr, Expression, Gpu, Monoid, StorageType,
+    Buffer, ComputeGraph, Dynamic, Expr, Expression, Fixed, Gpu, Length, Monoid, StorageType,
     graph::{ComputeGraphBuilder, Operation},
     input::Input,
     shape::{IntoShape, Shape},
@@ -7,7 +7,7 @@ use crate::{
     types::Integer,
 };
 use anyhow::{Result, ensure};
-use std::{cell::OnceCell, rc::Rc};
+use std::{cell::OnceCell, marker::PhantomData, rc::Rc};
 
 /// a lazy computation over one or more input buffers
 ///
@@ -40,20 +40,22 @@ use std::{cell::OnceCell, rc::Rc};
 /// # Ok(())
 /// # }
 /// ```
-pub struct Stream<'a, O: Shape> {
+pub struct Stream<'a, O: Shape, L: Length = Fixed> {
+    length: PhantomData<L>,
     gpu: &'a Gpu,
     inputs: Rc<[Input<'a>]>,
     expression: Expression<O>,
     lookup_id: OnceCell<ProducerId>,
 }
 
-impl<'a, O: Shape> Stream<'a, O> {
+impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     fn new(gpu: &'a Gpu, inputs: Rc<[Input<'a>]>, expression: Expression<O>) -> Self {
         Self {
             gpu,
             inputs,
             expression,
             lookup_id: OnceCell::new(),
+            length: PhantomData,
         }
     }
 
@@ -70,7 +72,7 @@ impl<'a, O: Shape> Stream<'a, O> {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn enumerate(&self) -> Stream<'a, (u32, O)>
+    pub fn enumerate(&self) -> Stream<'a, (u32, O), L>
     where
         O::Ids: Clone,
     {
@@ -79,6 +81,7 @@ impl<'a, O: Shape> Stream<'a, O> {
 
     /// pair two equal-length streams, fusing their pending expressions into the next kernel
     /// compilation checks that both streams use the same gpu device and have equal lengths
+    /// dynamic streams must share the same gpu count source
     /// shared sources with the same access mode reuse one binding
     ///
     /// ```
@@ -99,7 +102,7 @@ impl<'a, O: Shape> Stream<'a, O> {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn zip<'b, P: Shape>(&self, right: &Stream<'b, P>) -> Stream<'b, (O, P)>
+    pub fn zip<'b, P: Shape>(&self, right: &Stream<'b, P, L>) -> Stream<'b, (O, P), L>
     where
         'a: 'b,
         O::Ids: Clone,
@@ -118,7 +121,7 @@ impl<'a, O: Shape> Stream<'a, O> {
         )
     }
 
-    /// make a nonempty buffer available for indexed reads alongside each value
+    /// make a buffer available for indexed reads alongside each value
     /// the lookup buffer may have a different length from the stream
     ///
     /// ```
@@ -150,8 +153,8 @@ impl<'a, O: Shape> Stream<'a, O> {
     /// ```
     pub fn with_buffer<'b, T: StorageType>(
         &self,
-        buffer: &'b Buffer<T>,
-    ) -> Stream<'b, (O, Buffer<T>)>
+        buffer: &'b Buffer<T, impl Length>,
+    ) -> Stream<'b, (O, Buffer<T>), L>
     where
         'a: 'b,
         O::Ids: Clone,
@@ -159,7 +162,8 @@ impl<'a, O: Shape> Stream<'a, O> {
         self.with_lookup(Source::Buffer(&buffer.allocation))
     }
 
-    /// make a nonempty stream available for indexed reads, independent of its length
+    /// make a stream available for indexed reads, independent of its length
+    /// fixed lookups must be nonempty and dynamic lookups may have zero live elements
     ///
     /// buffers and deferred operations reuse their existing storage
     /// pending maps fuse into one materialization shared by all lookups of this stream
@@ -185,8 +189,8 @@ impl<'a, O: Shape> Stream<'a, O> {
     /// ```
     pub fn with_stream<'b, T: StorageType>(
         &self,
-        values: &Stream<'b, T>,
-    ) -> Stream<'b, (O, Buffer<T>)>
+        values: &Stream<'b, T, impl Length>,
+    ) -> Stream<'b, (O, Buffer<T>), L>
     where
         'a: 'b,
         O::Ids: Clone,
@@ -194,7 +198,7 @@ impl<'a, O: Shape> Stream<'a, O> {
         self.with_lookup(values.lookup_source())
     }
 
-    fn with_lookup<'b, T: StorageType>(&self, source: Source<'b>) -> Stream<'b, (O, Buffer<T>)>
+    fn with_lookup<'b, T: StorageType>(&self, source: Source<'b>) -> Stream<'b, (O, Buffer<T>), L>
     where
         'a: 'b,
         O::Ids: Clone,
@@ -222,15 +226,41 @@ impl<'a, O: Shape> Stream<'a, O> {
     pub fn map<'e, R: IntoShape>(
         &'e self,
         f: impl FnOnce(O::View<'e>) -> R,
-    ) -> Stream<'a, R::Shape> {
+    ) -> Stream<'a, R::Shape, L> {
         Stream::new(self.gpu, self.inputs.clone(), self.expression.map(f))
     }
 }
 
-impl<'a> Stream<'a, u32> {
+impl<'a, L: Length> Stream<'a, bool, L> {
+    /// compact the positions of true flags in input order
+    ///
+    /// the output has the input capacity and a gpu-resident count
+    ///
+    /// ```
+    /// # fn main() -> anyhow::Result<()> {
+    /// use pleasant::{Buffer, Dynamic, Gpu};
+    ///
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[10u32, 20, 30])?;
+    /// let graph = input.iter().map(|x| x.gt(10)).indices().compile()?;
+    ///
+    /// let positions: Buffer<u32, Dynamic> = graph.run()?;
+    ///
+    /// assert_eq!(positions.capacity(), 3);
+    /// assert_eq!(positions.read_len()?, 2);
+    /// assert_eq!(positions.to_vec()?, [1, 2]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn indices(&self) -> Stream<'a, u32, Dynamic> {
+        self.materialized().defer(crate::indices::Indices)
+    }
+}
+
+impl<'a, L: Length> Stream<'a, u32, L> {
     /// read one value per index, preserving order and duplicates
     ///
-    /// the source must be nonempty and out-of-bounds indices yield the fallback
+    /// fixed sources must be nonempty and out-of-bounds indices yield the fallback
     /// indexed reads share the same materialization as [`Stream::with_stream`]
     ///
     /// ```
@@ -248,7 +278,11 @@ impl<'a> Stream<'a, u32> {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn gather<'b, T: StorageType>(&self, values: &Stream<'b, T>, fallback: T) -> Stream<'b, T>
+    pub fn gather<'b, T: StorageType>(
+        &self,
+        values: &Stream<'b, T, impl Length>,
+        fallback: T,
+    ) -> Stream<'b, T, L>
     where
         'a: 'b,
     {
@@ -257,7 +291,7 @@ impl<'a> Stream<'a, u32> {
     }
 }
 
-impl<'a, T: StorageType + Integer> Stream<'a, T> {
+impl<'a, T: StorageType + Integer, L: Length> Stream<'a, T, L> {
     /// convert each integer inside the next shader without a separate dispatch
     ///
     /// ```
@@ -282,13 +316,13 @@ impl<'a, T: StorageType + Integer> Stream<'a, T> {
     ///     let _ = input.iter().map(|x| x.cast::<u32>());
     /// }
     /// ```
-    pub fn cast<U: StorageType + Integer>(&self) -> Stream<'a, U> {
+    pub fn cast<U: StorageType + Integer>(&self) -> Stream<'a, U, L> {
         self.map(|x| x.cast::<U>())
     }
 }
 
-impl<'a, O: StorageType> Stream<'a, O> {
-    pub(crate) fn from_buffer(buffer: &'a Buffer<O>) -> Self {
+impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
+    pub(crate) fn from_buffer(buffer: &'a Buffer<O, L>) -> Self {
         Stream::new(
             &buffer.allocation.gpu,
             Rc::new([Input::element(buffer)]),
@@ -308,6 +342,43 @@ impl<'a, O: StorageType> Stream<'a, O> {
         let id = *self.lookup_id.get_or_init(ProducerId::new);
 
         Source::deferred(id, self.inputs.clone(), self.expression.clone())
+    }
+
+    // reuse a single source when an operation needs stored values
+    fn materialized(&self) -> Self {
+        Self::new(
+            self.gpu,
+            Rc::new([Input::from_source::<O>(self.lookup_source())]),
+            Expression::new(),
+        )
+    }
+
+    /// retain matching elements in input order without reading the count on the host
+    ///
+    /// ```
+    /// # fn main() -> anyhow::Result<()> {
+    /// use pleasant::{Buffer, Gpu};
+    ///
+    /// let gpu = Gpu::new()?;
+    /// let values = Buffer::from_slice(&gpu, &[1u32, 20, 3, 40])?;
+    /// let graph = values.iter().filter(|x| x.gt(10)).map(|x| x * 2).compile()?;
+    ///
+    /// assert_eq!(graph.run()?.to_vec()?, [40, 80]);
+    ///
+    /// values.copy_from_slice(&[1, 2, 3, 4])?;
+    /// assert!(graph.run()?.to_vec()?.is_empty());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn filter(
+        &self,
+        predicate: impl for<'e> FnOnce(Expr<'e, O>) -> Expr<'e, bool>,
+    ) -> Stream<'a, O, Dynamic> {
+        let values = self.materialized();
+        let positions = values.map(predicate).indices();
+
+        // all selected positions are valid by construction
+        positions.gather(&values, O::zeroed())
     }
 
     /// prepare this output in a fresh graph or use [`Compile`] to share work across outputs
@@ -347,12 +418,39 @@ impl<'a, O: StorageType> Stream<'a, O> {
     ///     let _ = input.iter().map(|x| (x, x)).compile();
     /// }
     /// ```
-    pub fn compile(&self) -> Result<ComputeGraph<Buffer<O>>> {
+    pub fn compile(&self) -> Result<ComputeGraph<Buffer<O, L>>> {
         let mut builder = ComputeGraphBuilder::new(self.gpu);
         let output = self.compile_in(&mut builder, None)?;
         Ok(builder.finish(output))
     }
 
+    fn compile_in(
+        &self,
+        builder: &mut ComputeGraphBuilder,
+        output: Option<&Buffer<O>>,
+    ) -> Result<Buffer<O, L>> {
+        ensure!(
+            self.gpu.device() == builder.gpu().device(),
+            "all streams must belong to the same GPU device"
+        );
+
+        builder
+            .output(
+                &self.inputs,
+                &self.expression,
+                self.lookup_id.get().copied(),
+                output,
+            )?
+            .with_length()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run(&self) -> Result<Buffer<O, L>> {
+        self.compile()?.run()
+    }
+}
+
+impl<O: StorageType> Stream<'_, O> {
     /// prepare a graph that writes into an existing output buffer distinct from all inputs
     ///
     /// ```
@@ -374,33 +472,16 @@ impl<'a, O: StorageType> Stream<'a, O> {
     ///     let _ = input.iter().compile_into(output);
     /// }
     /// ```
+    ///
+    /// ```compile_fail,E0599
+    /// fn store(input: pleasant::Stream<'_, u32, pleasant::Dynamic>, output: &pleasant::Buffer<u32>) {
+    ///     let _ = input.compile_into(output);
+    /// }
+    /// ```
     pub fn compile_into(&self, output: &Buffer<O>) -> Result<ComputeGraph<Buffer<O>>> {
         let mut builder = ComputeGraphBuilder::new(self.gpu);
         let output = self.compile_in(&mut builder, Some(output))?;
         Ok(builder.finish(output))
-    }
-
-    fn compile_in(
-        &self,
-        builder: &mut ComputeGraphBuilder,
-        output: Option<&Buffer<O>>,
-    ) -> Result<Buffer<O>> {
-        ensure!(
-            self.gpu.device() == builder.gpu().device(),
-            "all streams must belong to the same GPU device"
-        );
-
-        builder.output(
-            &self.inputs,
-            &self.expression,
-            self.lookup_id.get().copied(),
-            output,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn run(&self) -> Result<Buffer<O>> {
-        self.compile()?.run()
     }
 }
 
@@ -429,11 +510,11 @@ pub trait Compile {
 }
 
 macro_rules! impl_compile {
-    ($first:lifetime $out:ident $head:ident, $($life:lifetime $o:ident $tail:ident),+) => {
-        impl<$first, $($life,)+ $out: StorageType, $($o: StorageType,)+>
-            Compile for (Stream<$first, $out>, $(Stream<$life, $o>,)+)
+    ($first:lifetime $out:ident $len:ident $head:ident, $($life:lifetime $o:ident $l:ident $tail:ident),+) => {
+        impl<$first, $($life,)+ $out: StorageType, $len: Length, $($o: StorageType, $l: Length,)+>
+            Compile for (Stream<$first, $out, $len>, $(Stream<$life, $o, $l>,)+)
         {
-            type Output = (Buffer<$out>, $(Buffer<$o>,)+);
+            type Output = (Buffer<$out, $len>, $(Buffer<$o, $l>,)+);
 
             fn compile(&self) -> Result<ComputeGraph<Self::Output>> {
                 let ($head, $($tail,)+) = self;
@@ -442,19 +523,22 @@ macro_rules! impl_compile {
                 Ok(builder.finish(outputs))
             }
         }
-        impl_compile!($($life $o $tail),+);
+        impl_compile!($($life $o $l $tail),+);
     };
-    ($life:lifetime $o:ident $tail:ident) => {};
+    ($life:lifetime $o:ident $l:ident $tail:ident) => {};
 }
 
 impl_compile!(
-    'a OA a, 'b OB b, 'c OC c, 'd OD d,
-    'e OE e, 'f OF f, 'g OG g, 'h OH h,
-    'i OI i, 'j OJ j, 'k OK k, 'l OL l
+    'a OA LA a, 'b OB LB b, 'c OC LC c, 'd OD LD d,
+    'e OE LE e, 'f OF LF f, 'g OG LG g, 'h OH LH h,
+    'i OI LI i, 'j OJ LJ j, 'k OK LK k, 'l OL LL l
 );
 
-impl<'a, O: StorageType> Stream<'a, O> {
-    fn defer<T: StorageType>(&self, operation: impl Operation<T> + 'a) -> Stream<'a, T> {
+impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
+    fn defer<T: StorageType, R: Length>(
+        &self,
+        operation: impl Operation<T> + 'a,
+    ) -> Stream<'a, T, R> {
         Stream::new(
             self.gpu,
             Rc::new([Input::deferred(self.inputs.clone(), operation)]),
@@ -491,7 +575,7 @@ impl<'a, O: StorageType> Stream<'a, O> {
         &self,
         monoid: impl Monoid<Element = O>,
         predicate: impl for<'e> FnOnce(Expr<'e, O>, Expr<'e, O>) -> Expr<'e, bool>,
-    ) -> Stream<'a, u32> {
+    ) -> Stream<'a, u32, L> {
         self.defer(self.expression.find_previous(monoid, predicate))
     }
 
@@ -533,7 +617,7 @@ impl<'a, O: StorageType> Stream<'a, O> {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn inclusive_prefix_scan(&self, monoid: impl Monoid<Element = O>) -> Stream<'a, O> {
+    pub fn inclusive_prefix_scan(&self, monoid: impl Monoid<Element = O>) -> Stream<'a, O, L> {
         self.defer(self.expression.inclusive_prefix_scan(monoid))
     }
 
@@ -557,7 +641,7 @@ impl<'a, O: StorageType> Stream<'a, O> {
     ///     let _ = input.iter().exclusive_prefix_scan(pleasant::monoid::BitXorU32);
     /// }
     /// ```
-    pub fn exclusive_prefix_scan(&self, monoid: impl Monoid<Element = O>) -> Stream<'a, O> {
+    pub fn exclusive_prefix_scan(&self, monoid: impl Monoid<Element = O>) -> Stream<'a, O, L> {
         self.defer(self.expression.exclusive_prefix_scan(monoid))
     }
 }

@@ -25,7 +25,13 @@ pub(crate) fn emit_reduce<O: StorageType>(
     let inputs = transform.as_ref().map_or(element.as_slice(), |f| &f.inputs);
     let layout = KernelLayout::new(inputs, &[O::TYPE]);
     let bindings = storage::bindings(&layout, "input", &["output"]);
-    let count = storage::count(&layout, "input");
+    // write an identity summary for every inactive block on every replay
+    let count = storage::capacity(&layout, "input");
+    let active = if layout.inputs[0].dynamic() {
+        "count0"
+    } else {
+        "count"
+    };
 
     let (transform, value) = Transform::load(transform, &layout);
 
@@ -56,7 +62,7 @@ fn main(
 
     for (var offset = 0u; offset < {items_per_thread}u; offset++) {{
         let i = start + offset;
-        if i < count {{
+        if i < {active} {{
             acc = combine(acc, {value});
         }}
     }}

@@ -1,6 +1,12 @@
 use crate::{
-    CompiledPipeline, Gpu, InputShape, Monoid, Pipeline, StorageType, compiled::CompiledOperation,
-    monoid::SymbolicMonoid, wgsl,
+    Buffer, Expression, Gpu, Monoid, StorageType,
+    compiled::{CompiledKernel, Kernel},
+    execution::Commands,
+    execution::Dispatch,
+    graph::Operation,
+    input::{BoundInput, InputBinding},
+    monoid::SymbolicMonoid,
+    wgsl,
 };
 use anyhow::Result;
 
@@ -10,118 +16,150 @@ pub(crate) enum PrefixScanKind {
     Exclusive,
 }
 
-pub struct PrefixScan<I: InputShape, O: StorageType> {
-    pipeline: Pipeline<I, O>,
+pub(crate) struct PrefixScan<O: StorageType> {
+    expression: Expression<O>,
     monoid: SymbolicMonoid<O>,
     kind: PrefixScanKind,
 }
 
-impl<I: InputShape, O: StorageType> Pipeline<I, O> {
-    /// includes the current element in each prefix
-    ///
-    /// ```
-    /// use pleasant::{Gpu, Pipeline, Sum};
-    ///
-    /// # fn main() -> anyhow::Result<()> {
-    /// let gpu = Gpu::new()?;
-    /// let input = gpu.upload(&[1u32, 2, 3, 4])?;
-    /// let scan = Pipeline::<u32>::new().inclusive_prefix_scan(Sum).compile(&gpu)?;
-    ///
-    /// assert_eq!(scan.run(&input)?.readback()?, [1, 3, 6, 10]);
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn inclusive_prefix_scan(&self, monoid: impl Monoid<O>) -> PrefixScan<I, O> {
+impl<O: StorageType> Expression<O> {
+    pub fn inclusive_prefix_scan(&self, monoid: impl Monoid<O>) -> PrefixScan<O> {
         self.prefix_scan(monoid, PrefixScanKind::Inclusive)
     }
 
-    /// combines only the elements preceding each position, starting with the identity
-    ///
-    /// ```
-    /// use pleasant::{Gpu, Pipeline, Sum};
-    ///
-    /// # fn main() -> anyhow::Result<()> {
-    /// let gpu = Gpu::new()?;
-    /// let input = gpu.upload(&[1u32, 2, 3, 4])?;
-    /// let scan = Pipeline::<u32>::new()
-    ///     .map(|x| x * 2)
-    ///     .exclusive_prefix_scan(Sum)
-    ///     .compile(&gpu)?;
-    ///
-    /// assert_eq!(scan.run(&input)?.readback()?, [0, 2, 6, 12]);
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// ```compile_fail
-    /// use pleasant::{BitXor, Pipeline};
-    /// let _ = Pipeline::<f32>::new().exclusive_prefix_scan(BitXor);
-    /// ```
-    pub fn exclusive_prefix_scan(&self, monoid: impl Monoid<O>) -> PrefixScan<I, O> {
+    pub fn exclusive_prefix_scan(&self, monoid: impl Monoid<O>) -> PrefixScan<O> {
         self.prefix_scan(monoid, PrefixScanKind::Exclusive)
     }
 
-    fn prefix_scan(&self, monoid: impl Monoid<O>, kind: PrefixScanKind) -> PrefixScan<I, O> {
+    fn prefix_scan(&self, monoid: impl Monoid<O>, kind: PrefixScanKind) -> PrefixScan<O> {
         PrefixScan {
-            pipeline: self.clone(),
+            expression: self.clone(),
             monoid: SymbolicMonoid::new(monoid),
             kind,
         }
     }
 }
 
-impl<I: InputShape, O: StorageType> PrefixScan<I, O> {
+impl<O: StorageType> PrefixScan<O> {
+    #[cfg(test)]
     pub fn identity(&self) -> O {
         self.monoid.identity
     }
 
-    pub fn transform_wgsl(&self) -> String {
-        self.pipeline.function_wgsl()
+    #[cfg(test)]
+    pub fn transform_wgsl(&self, inputs: Vec<InputBinding>) -> String {
+        self.expression.function_wgsl(inputs)
     }
 
+    #[cfg(test)]
     pub fn combine_wgsl(&self) -> String {
         self.monoid.combine_wgsl()
     }
 
-    pub fn compile(&self, gpu: &Gpu) -> Result<CompiledPipeline<I, O>> {
-        let initial =
-            wgsl::emit_prefix_scan(&self.monoid, self.kind, Some(self.pipeline.transform()));
-
-        let totals = wgsl::emit_prefix_scan(&self.monoid, PrefixScanKind::Exclusive, None);
-        let propagate = wgsl::emit_propagate(&self.monoid);
-
-        let operation = CompiledOperation::PrefixScan {
-            initial: initial.compile(gpu, "pleasant local prefix scan")?,
-            totals: totals.compile(gpu, "pleasant prefix scan of block totals")?,
-            propagate: propagate.compile(gpu, "pleasant prefix offset propagation")?,
-        };
-
-        Ok(CompiledPipeline::new(gpu, operation))
+    pub(crate) fn kernels(&self, inputs: Vec<InputBinding>) -> [Kernel; 3] {
+        [
+            wgsl::emit_prefix_scan(
+                &self.monoid,
+                self.kind,
+                Some(self.expression.transform(inputs)),
+            ),
+            wgsl::emit_prefix_scan(&self.monoid, PrefixScanKind::Exclusive, None),
+            wgsl::emit_propagate(&self.monoid),
+        ]
     }
+}
+
+impl<O: StorageType> Operation<O> for PrefixScan<O> {
+    fn prepare(&self, gpu: &Gpu, input: &[BoundInput<'_>], output: &Buffer<O>) -> Result<Commands> {
+        let [initial, totals, propagate] = self.kernels(BoundInput::signature(input));
+        let initial = initial.compile(gpu, "pleasant local prefix scan")?;
+        let totals = totals.compile(gpu, "pleasant prefix scan of block totals")?;
+        let propagate = propagate.compile(gpu, "pleasant prefix offset propagation")?;
+        let mut dispatches = Vec::new();
+        scan_level(
+            gpu,
+            input,
+            output,
+            &initial,
+            &totals,
+            &propagate,
+            &mut dispatches,
+        )?;
+        Ok(Commands::Compute(dispatches))
+    }
+}
+
+fn scan_level<O: StorageType>(
+    gpu: &Gpu,
+    input: &[BoundInput<'_>],
+    output: &Buffer<O>,
+    local: &CompiledKernel,
+    totals: &CompiledKernel,
+    propagate: &CompiledKernel,
+    dispatches: &mut Vec<Dispatch>,
+) -> Result<()> {
+    let summaries = local.summary_count(input[0].len);
+    let block_totals = gpu.allocate::<O>(summaries)?;
+
+    dispatches.push(local.bind_dispatch(gpu, input[0].len, input, &[output, &block_totals])?);
+
+    if summaries > 1 {
+        let offsets = gpu.allocate::<O>(summaries)?;
+
+        // finish every prefix at the coarser level before reading its offsets
+        scan_level(
+            gpu,
+            &[BoundInput::new(&block_totals)],
+            &offsets,
+            totals,
+            totals,
+            propagate,
+            dispatches,
+        )?;
+
+        dispatches.push(propagate.bind_dispatch(
+            gpu,
+            output.len(),
+            &[BoundInput::new(&offsets)],
+            &[output],
+        )?);
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::Type;
     use crate::{Expr, Product, Sum};
 
     #[test]
     fn enumerate_tracks_original_positions_across_scan_levels() -> Result<()> {
         let gpu = Gpu::new()?;
         let input = gpu.allocate::<i32>(65_537)?;
-        let positions = Pipeline::<i32>::new().enumerate().map(|(i, _)| i);
+        let positions = Expression::<i32>::new().enumerate().map(|(i, _)| i);
 
         for (scan, inclusive) in [
             (positions.inclusive_prefix_scan(Sum), true),
             (positions.exclusive_prefix_scan(Sum), false),
         ] {
-            let compiled = scan.compile(&gpu)?;
-            let mut sources = compiled.wgsl();
+            let mut sources = scan
+                .kernels(vec![InputBinding::Element(Type::I32)])
+                .into_iter()
+                .map(|kernel| kernel.source);
 
             assert!(sources.next().unwrap().contains("transform(input[i], i)"));
             assert!(sources.all(|source| !source.contains("transform")));
 
-            let output = compiled.run(&input)?.readback()?;
+            let positions = input.iter().enumerate().map(|(i, _)| i);
+            let output = if inclusive {
+                positions.inclusive_prefix_scan(Sum)
+            } else {
+                positions.exclusive_prefix_scan(Sum)
+            }
+            .run()?
+            .readback()?;
             let mut sum = 0u32;
 
             assert_eq!(output.len(), input.len());
@@ -139,12 +177,18 @@ mod tests {
 
     #[test]
     fn symbolic_scans_reuse_the_map() {
-        let map = Pipeline::<u32>::new().map(|x| x + 1);
+        let map = Expression::<u32>::new().map(|x| x + 1);
         let inclusive = map.inclusive_prefix_scan(Sum);
         let exclusive = map.exclusive_prefix_scan(Product);
 
-        assert_eq!(inclusive.transform_wgsl(), map.function_wgsl());
-        assert_eq!(exclusive.transform_wgsl(), map.function_wgsl());
+        assert_eq!(
+            inclusive.transform_wgsl(vec![InputBinding::Element(Type::U32)]),
+            map.function_wgsl(vec![InputBinding::Element(Type::U32)])
+        );
+        assert_eq!(
+            exclusive.transform_wgsl(vec![InputBinding::Element(Type::U32)]),
+            map.function_wgsl(vec![InputBinding::Element(Type::U32)])
+        );
 
         assert_eq!(inclusive.identity(), 0);
         assert_eq!(exclusive.identity(), 1);
@@ -155,10 +199,6 @@ mod tests {
     #[test]
     fn both_kinds_match_cpu_at_block_and_recursion_boundaries() -> Result<()> {
         let gpu = Gpu::new()?;
-        let pipeline = Pipeline::<u32>::new().map(|x| x + 1).map(|x| x * 2);
-        let inclusive = pipeline.inclusive_prefix_scan(Sum).compile(&gpu)?;
-        let exclusive = pipeline.exclusive_prefix_scan(Sum).compile(&gpu)?;
-
         for (len, passes) in [
             (0, 0),
             (1, 1),
@@ -174,8 +214,11 @@ mod tests {
             let input = gpu.upload(&values)?;
             let output = gpu.allocate(len)?;
 
+            let pipeline = input.iter().map(|x| x + 1).map(|x| x * 2);
+            let inclusive = pipeline.inclusive_prefix_scan(Sum);
+            let exclusive = pipeline.exclusive_prefix_scan(Sum);
             for (compiled, include) in [(&inclusive, true), (&exclusive, false)] {
-                let plan = compiled.prepare_into(&input, &output)?;
+                let plan = compiled.compile_into(&output)?;
 
                 assert_eq!(plan.dispatch_count(), passes, "length {len}");
 
@@ -205,12 +248,13 @@ mod tests {
     #[test]
     fn type_changing_scan_tracks_nesting_depth() -> Result<()> {
         let gpu = Gpu::new()?;
-        let pipeline = Pipeline::<u32>::new()
+        let pipeline = Expression::<u32>::new()
             .map(|x| (x.eq(123), x.eq(125)))
             .map(|(open, close)| open.select(1i32, close.select(-1i32, 0i32)));
-        let compiled = pipeline.inclusive_prefix_scan(Sum).compile(&gpu)?;
-
-        let sources = compiled.wgsl().collect::<Vec<_>>();
+        let sources = pipeline
+            .inclusive_prefix_scan(Sum)
+            .kernels(vec![InputBinding::Element(Type::U32)])
+            .map(|kernel| kernel.source);
 
         assert_eq!(sources.len(), 3);
         assert!(sources[0].contains("transform(input[i])"));
@@ -222,7 +266,12 @@ mod tests {
 
         let values = [123u32, 123, 125, 0, 125].repeat(200);
         let input = gpu.upload(&values)?;
-        let output = compiled.run(&input)?;
+        let output = input
+            .iter()
+            .map(|x| (x.eq(123), x.eq(125)))
+            .map(|(open, close)| open.select(1i32, close.select(-1i32, 0i32)))
+            .inclusive_prefix_scan(Sum)
+            .run()?;
 
         assert_eq!(output.readback()?, [1i32, 2, 1, 1, 0].repeat(200));
 
@@ -253,18 +302,10 @@ mod tests {
             .map(|i| (((i % 7) * 2 + 1) << 8) | ((i * 31 + i / 17) % 256))
             .collect::<Vec<_>>();
         let input = gpu.upload(&values)?;
-        let pipeline = Pipeline::<u32>::new();
+        let pipeline = input.iter();
 
-        let inclusive = pipeline
-            .inclusive_prefix_scan(Compose)
-            .compile(&gpu)?
-            .run(&input)?
-            .readback()?;
-        let exclusive = pipeline
-            .exclusive_prefix_scan(Compose)
-            .compile(&gpu)?
-            .run(&input)?
-            .readback()?;
+        let inclusive = pipeline.inclusive_prefix_scan(Compose).run()?.readback()?;
+        let exclusive = pipeline.exclusive_prefix_scan(Compose).run()?.readback()?;
 
         let (mut a, mut b) = (1, 0);
 
@@ -287,15 +328,11 @@ mod tests {
         let output = gpu.allocate(600)?;
         let result = gpu.allocate(1)?;
 
-        let pipeline = Pipeline::<u32>::new();
-        let scan = pipeline
+        let scan = input
+            .iter()
             .exclusive_prefix_scan(Sum)
-            .compile(&gpu)?
-            .prepare_into(&input, &output)?;
-        let sum = pipeline
-            .reduce(Sum)
-            .compile(&gpu)?
-            .prepare_into(&output, &result)?;
+            .compile_into(&output)?;
+        let sum = output.iter().reduce(Sum).compile_into(&result)?;
 
         scan.run()?;
 
@@ -322,11 +359,8 @@ mod tests {
 
         let input = gpu.upload(&values)?;
         let output = gpu.allocate(values.len())?;
-        let compiled = Pipeline::<f32>::new()
-            .exclusive_prefix_scan(Product)
-            .compile(&gpu)?;
-
-        compiled.run_into(&input, &output)?;
+        let compiled = input.iter().exclusive_prefix_scan(Product);
+        compiled.compile_into(&output)?.run()?;
 
         let actual = output.readback()?;
 
@@ -334,8 +368,8 @@ mod tests {
         assert!(actual[1..=256].iter().all(|&x| x == 2.0));
         assert_eq!(&actual[257..], &[6.0, 6.0]);
 
-        assert!(compiled.prepare_into(&input, &input).is_err());
-        assert!(compiled.prepare_into(&input, &gpu.allocate(1)?).is_err());
+        assert!(compiled.compile_into(&input).is_err());
+        assert!(compiled.compile_into(&gpu.allocate(1)?).is_err());
 
         Ok(())
     }
@@ -355,14 +389,8 @@ mod tests {
                 sum
             })
             .collect::<Vec<_>>();
-        let p = Pipeline::<u16>::new();
-        assert_eq!(
-            p.inclusive_prefix_scan(Sum)
-                .compile(&gpu)?
-                .run(&input)?
-                .readback()?,
-            expected
-        );
+        let p = input.iter();
+        assert_eq!(p.inclusive_prefix_scan(Sum).run()?.readback()?, expected);
         Ok(())
     }
 
@@ -373,11 +401,13 @@ mod tests {
             .map(|i| ((i * 37 + i / 29) % 251) as u8)
             .collect::<Vec<_>>();
         let input = gpu.upload(&values)?;
-        let scan = Pipeline::<u8>::new()
-            .exclusive_prefix_scan(Sum)
-            .compile(&gpu)?;
-        assert!(scan.wgsl().all(|s| !s.contains("atomic")));
-        let prefixes = scan.run(&input)?.readback()?;
+        let scan = Expression::<u8>::new().exclusive_prefix_scan(Sum);
+        assert!(
+            scan.kernels(vec![InputBinding::Element(Type::U8)])
+                .iter()
+                .all(|k| !k.source.contains("atomic"))
+        );
+        let prefixes = input.iter().exclusive_prefix_scan(Sum).run()?.readback()?;
         let mut sum = 0u8;
         for (i, &x) in values.iter().enumerate() {
             assert_eq!(prefixes[i], sum, "at {i}");

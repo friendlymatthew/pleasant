@@ -1,20 +1,18 @@
-use pleasant::{Gpu, Pipeline, Sum};
+use pleasant::{Gpu, Sum};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> anyhow::Result<()> {
     let gpu = Gpu::new()?;
-
     let input = gpu.upload(&[1u32, 2, 3, 4])?;
-
-    let pipeline = Pipeline::<u32>::new()
-        .map(|x| x + 1) // [2, 3, 4, 5]
-        .map(|x| x * 2) // [4, 6, 8, 10]
-        .reduce(Sum) // 28
-        .compile(&gpu)?;
-
-    let output = pipeline.run(&input)?.readback()?;
-
-    println!("output: {output:?}");
-    assert_eq!(output, vec![28]);
-
+    let graph = input
+        .iter()
+        .map(|x| x + 1)
+        .map(|x| x * 2)
+        .reduce(Sum)
+        .compile()?;
+    let output = graph.run()?;
+    assert_eq!(output.readback()?, [28]);
+    input.write(&[5, 6, 7, 8])?;
+    let output = graph.run()?;
+    assert_eq!(output.readback()?, [60]);
     Ok(())
 }

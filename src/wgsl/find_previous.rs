@@ -97,12 +97,12 @@ fn main(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Min, Pipeline};
+    use crate::{Expression, Min};
     use naga::valid::{Capabilities, ValidationFlags, Validator};
 
     #[test]
     fn signed_previous_smaller() {
-        let search = Pipeline::<i32>::new().find_previous(Min, |a, b| a.lt(b));
+        let search = Expression::<i32>::new().find_previous(Min, |a, b| a.lt(b));
         let kernel = emit_find_previous::<i32>(&search.predicate_wgsl());
 
         let module = naga::front::wgsl::parse_str(&kernel.source).unwrap();

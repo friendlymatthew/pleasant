@@ -10,7 +10,7 @@ pub(crate) fn emit_map<O: StorageType>(transform: Transform, workgroup_size: u32
     let items_per_thread = storage::lanes(O::TYPE);
     let elements_per_workgroup = checked_element_count(workgroup_size, items_per_thread);
 
-    let layout = KernelLayout::new(transform.inputs, &[O::TYPE]);
+    let layout = KernelLayout::new(&transform.inputs, &[O::TYPE]);
     let bindings = storage::bindings(&layout, "input", &["output"]);
     let count = storage::count(&layout, "input");
 

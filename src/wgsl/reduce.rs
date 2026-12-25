@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use super::{Transform, emit_literal, emit_type, storage};
 use crate::{
-    StorageType, compiled::Kernel, input::InputSignature, layout::KernelLayout,
+    StorageType, compiled::Kernel, input::InputBinding, layout::KernelLayout,
     monoid::SymbolicMonoid, reduction::ReduceConfig,
 };
 
@@ -21,7 +21,8 @@ pub(crate) fn emit_reduce<O: StorageType>(
         .expect("packed workgroup size overflow");
     let items_per_thread = elements_per_workgroup / workgroup_size;
 
-    let inputs = transform.as_ref().map_or(O::INPUTS, |f| f.inputs);
+    let element = [InputBinding::Element(O::TYPE)];
+    let inputs = transform.as_ref().map_or(element.as_slice(), |f| &f.inputs);
     let layout = KernelLayout::new(inputs, &[O::TYPE]);
     let bindings = storage::bindings(&layout, "input", &["output"]);
     let count = storage::count(&layout, "input");
@@ -122,7 +123,7 @@ fn emit_tree(source: &mut String, workgroup_size: u32, ty: crate::types::Type) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Expr, Max, Min, Monoid, Pipeline, Sum, types::Type};
+    use crate::{Expr, Expression, Max, Min, Monoid, Sum, types::Type};
     use insta::assert_snapshot;
     use naga::valid::{Capabilities, ValidationFlags, Validator};
 
@@ -143,7 +144,7 @@ mod tests {
 
     #[test]
     fn initial_pass_fuses_maps_and_partial_pass_reduces_outputs() {
-        let reduction = Pipeline::<u32>::new()
+        let reduction = Expression::<u32>::new()
             .map(|x| x & 255)
             .map(|x| x.eq(34).select(1.0f32, 0.0f32))
             .reduce(Sum);
@@ -152,12 +153,12 @@ mod tests {
             workgroup_size: 4,
             items_per_thread: 2,
         };
-        let initial = reduction.initial_kernel(config);
+        let initial = reduction.initial_kernel(config, vec![InputBinding::Element(Type::U32)]);
         let partial = reduction.partial_kernel(config);
 
-        assert_eq!(initial.layout.inputs, u32::INPUTS);
+        assert_eq!(initial.layout.inputs, [InputBinding::Element(Type::U32)]);
         assert_eq!(initial.layout.outputs, [Type::F32]);
-        assert_eq!(partial.layout.inputs, f32::INPUTS);
+        assert_eq!(partial.layout.inputs, [InputBinding::Element(Type::F32)]);
         assert_eq!(partial.layout.outputs, initial.layout.outputs);
 
         for kernel in [&initial, &partial] {
@@ -289,13 +290,13 @@ mod tests {
             }
         }
 
-        let reduction = Pipeline::<u32>::new().reduce(FirstNonzero);
+        let reduction = Expression::<u32>::new().reduce(FirstNonzero);
         let config = ReduceConfig {
             workgroup_size: 8,
             items_per_thread: 1,
         };
 
-        let kernel = reduction.initial_kernel(config);
+        let kernel = reduction.initial_kernel(config, vec![InputBinding::Element(Type::U32)]);
 
         validate(&kernel.source, config.workgroup_size);
         assert_snapshot!(kernel.source, @"
@@ -361,9 +362,12 @@ mod tests {
 
     #[test]
     fn default_passes_use_one_barrier_per_tree_level() {
-        let reduction = Pipeline::<i32>::new().reduce(Max);
+        let reduction = Expression::<i32>::new().reduce(Max);
 
-        for source in [reduction.initial_wgsl(), reduction.partial_wgsl()] {
+        for source in [
+            reduction.initial_wgsl(vec![InputBinding::Element(Type::I32)]),
+            reduction.partial_wgsl(),
+        ] {
             validate(&source, 256);
 
             assert!(source.contains("block * 1024u + lane * 4u"));
@@ -380,8 +384,8 @@ mod tests {
         };
 
         for reduction in [
-            Pipeline::<f32>::new().reduce(Min),
-            Pipeline::<f32>::new().reduce(Max),
+            Expression::<f32>::new().reduce(Min),
+            Expression::<f32>::new().reduce(Max),
         ] {
             let kernel = reduction.partial_kernel(config);
 
@@ -400,7 +404,9 @@ mod tests {
             items_per_thread: 1,
         };
 
-        Pipeline::<u32>::new().reduce(Sum).initial_kernel(config);
+        Expression::<u32>::new()
+            .reduce(Sum)
+            .initial_kernel(config, vec![InputBinding::Element(Type::U32)]);
     }
 
     #[test]
@@ -411,6 +417,8 @@ mod tests {
             ..Default::default()
         };
 
-        Pipeline::<u32>::new().reduce(Sum).initial_kernel(config);
+        Expression::<u32>::new()
+            .reduce(Sum)
+            .initial_kernel(config, vec![InputBinding::Element(Type::U32)]);
     }
 }

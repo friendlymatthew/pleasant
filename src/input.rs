@@ -1,51 +1,8 @@
-use anyhow::{Result, ensure};
-
 use crate::{
-    Buffer, Gpu, StorageType,
-    graph::ComputeGraphBuilder,
-    ir::NodeId,
-    shape::Shape,
-    source::Source,
-    types::{GpuType, Type},
+    Buffer, Gpu, StorageType, buffer::Allocation, graph::Operation, source::Source, types::Type,
 };
-
-// scalar functions also support symbolic inputs such as bool
-pub trait InputSignature: Shape {
-    const INPUTS: &'static [InputBinding];
-}
-
-impl<T: GpuType> InputSignature for T {
-    const INPUTS: &'static [InputBinding] = &[InputBinding::Element(T::TYPE)];
-}
-
-/// the input buffers of a pipeline in binding order
-/// a single input takes a buffer reference. Zipped inputs take a flat tuple
-/// of buffer references, even when the mapped values are nested
-pub trait InputShape: InputSignature {
-    type Buffers<'a>: Copy;
-
-    #[doc(hidden)]
-    type Sources<'a>: Clone;
-
-    /// own the resolved handles while the pipeline borrows them for binding
-    #[doc(hidden)]
-    type Resolved;
-
-    #[doc(hidden)]
-    fn resolve(
-        sources: &Self::Sources<'_>,
-        builder: &mut ComputeGraphBuilder,
-    ) -> Result<Self::Resolved>;
-
-    #[doc(hidden)]
-    fn borrow(resolved: &Self::Resolved) -> Self::Buffers<'_>;
-
-    #[doc(hidden)]
-    type Appended<T: InputSlot>;
-
-    #[doc(hidden)]
-    fn bind<'a>(gpu: &Gpu, buffers: Self::Buffers<'a>) -> Result<impl AsRef<[BoundInput<'a>]>>;
-}
+use anyhow::{Result, ensure};
+use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputBinding {
@@ -69,19 +26,56 @@ impl InputBinding {
     }
 }
 
-pub trait InputSlot: Shape<Ids = NodeId> {
-    type Element: StorageType;
-    const BINDING: InputBinding;
+/// one shader slot and the source that supplies it
+#[derive(Clone)]
+pub(crate) struct Input<'a> {
+    source: Source<'a>,
+    binding: InputBinding,
 }
 
-impl<T: StorageType> InputSlot for T {
-    type Element = T;
-    const BINDING: InputBinding = InputBinding::Element(T::TYPE);
-}
+impl<'a> Input<'a> {
+    pub(crate) fn element<T: StorageType>(buffer: &'a Buffer<T>) -> Self {
+        Self {
+            source: Source::Buffer(&buffer.allocation),
+            binding: InputBinding::Element(T::TYPE),
+        }
+    }
 
-impl<T: StorageType> InputSlot for Buffer<T> {
-    type Element = T;
-    const BINDING: InputBinding = InputBinding::Buffer(T::TYPE);
+    pub(crate) fn deferred<T: StorageType>(
+        inputs: Rc<[Self]>,
+        operation: impl Operation<T> + 'a,
+    ) -> Self {
+        Self {
+            source: Source::deferred(inputs, operation),
+            binding: InputBinding::Element(T::TYPE),
+        }
+    }
+
+    pub(crate) fn source(&self) -> &Source<'a> {
+        &self.source
+    }
+
+    pub(crate) fn binding(&self) -> InputBinding {
+        self.binding
+    }
+
+    pub(crate) fn lookup<T: StorageType>(buffer: &'a Buffer<T>) -> Self {
+        Self {
+            source: Source::Buffer(&buffer.allocation),
+            binding: InputBinding::Buffer(T::TYPE),
+        }
+    }
+
+    pub(crate) fn intern(self, inputs: &mut Vec<Self>) -> usize {
+        if let Some(slot) = inputs
+            .iter()
+            .position(|other| self.binding == other.binding && self.source.same(&other.source))
+        {
+            return slot;
+        }
+        inputs.push(self);
+        inputs.len() - 1
+    }
 }
 
 /// a borrowed binding after checking device ownership
@@ -93,213 +87,82 @@ pub struct BoundInput<'a> {
 }
 
 impl<'a> BoundInput<'a> {
+    pub(crate) fn signature(inputs: &[Self]) -> Vec<InputBinding> {
+        inputs.iter().map(|input| input.binding).collect()
+    }
+
     pub(crate) fn new<T: StorageType>(buffer: &'a Buffer<T>) -> Self {
         Self {
             raw: buffer.raw(),
-            binding: T::BINDING,
+            binding: InputBinding::Element(T::TYPE),
             len: buffer.len(),
         }
     }
-
-    fn bind<T: InputSlot>(gpu: &Gpu, buffer: &'a Buffer<T::Element>) -> Result<Self> {
-        ensure!(
-            buffer.belongs_to(gpu),
-            "input and pipeline belong to different GPU devices"
-        );
-
-        ensure!(
-            matches!(T::BINDING, InputBinding::Element(_)) || !buffer.is_empty(),
-            "lookup buffers must be nonempty"
-        );
-
-        Ok(Self {
-            binding: T::BINDING,
-            ..Self::new(buffer)
-        })
-    }
 }
 
-impl<T: StorageType> InputShape for T {
-    type Buffers<'a> = &'a Buffer<T>;
-    type Sources<'a> = Source<'a, T>;
-    type Resolved = Buffer<T>;
-    type Appended<U: InputSlot> = (T, U);
-
-    fn resolve(
-        sources: &Self::Sources<'_>,
-        builder: &mut ComputeGraphBuilder,
-    ) -> Result<Self::Resolved> {
-        builder.resolve(sources)
-    }
-
-    fn borrow(resolved: &Self::Resolved) -> Self::Buffers<'_> {
-        resolved
-    }
-
-    fn bind<'a>(gpu: &Gpu, buffer: Self::Buffers<'a>) -> Result<impl AsRef<[BoundInput<'a>]>> {
-        Ok([BoundInput::bind::<T>(gpu, buffer)?])
-    }
-}
-
-/// concatenate the source tuples without changing the nested shape of mapped values
-pub trait ZipInputs<R: InputShape>: InputShape {
-    type Joined: InputShape;
-
-    fn join<'a, 'l: 'a, 'r: 'a>(
-        left: &Self::Sources<'l>,
-        right: &R::Sources<'r>,
-    ) -> <Self::Joined as InputShape>::Sources<'a>;
-}
-
-pub trait WithBuffer<T: StorageType>: InputShape
-where
-    Self::Appended<Buffer<T>>: InputShape,
-{
-    fn append_lookup<'a, 'l: 'a>(
-        sources: &Self::Sources<'l>,
-        buffer: &'a Buffer<T>,
-    ) -> <Self::Appended<Buffer<T>> as InputShape>::Sources<'a>;
-}
-
-// store a single source directly and multiple sources in a flat tuple
-macro_rules! slots {
-    ($one:ident) => { $one };
-    ($($slot:ident),+) => { ($($slot,)+) };
-}
-
-// each split of a supported input tuple gives one pair of stream signatures
-// each side starts with an element and may include lookup buffers in later slots
-macro_rules! impl_joins {
-    ([$l:ident:$x:ident $(, $ls:ident:$xs:ident)*] $r:ident:$y:ident $(, $rs:ident:$ys:ident)*) => {
-        impl<$l: StorageType, $($ls: InputSlot,)* $r: StorageType, $($rs: InputSlot,)*>
-            ZipInputs<slots!($r $(, $rs)*)> for slots!($l $(, $ls)*)
-        {
-            type Joined = ($l, $($ls,)* $r, $($rs,)*);
-
-            fn join<'a, 'l: 'a, 'r: 'a>(
-                left: &Self::Sources<'l>,
-                right: &<slots!($r $(, $rs)*) as InputShape>::Sources<'r>,
-            ) -> <Self::Joined as InputShape>::Sources<'a> {
-                let slots!($x $(, $xs)*) = left;
-                let slots!($y $(, $ys)*) = right;
-                ($x.clone(), $($xs.clone(),)* $y.clone(), $($ys.clone(),)*)
-            }
-        }
-        impl_joins!(@next [$l:$x $(, $ls:$xs)*] $r:$y $(, $rs:$ys)*);
-    };
-    (@next [$($left:tt)*] $r:ident:$y:ident, $($rest:tt)+) => {
-        impl_joins!([$($left)*, $r:$y] $($rest)+);
-    };
-    (@next [$l:ident:$x:ident $(, $ls:ident:$xs:ident)*] $r:ident:$y:ident) => {
-        impl<$l: StorageType, $($ls: InputSlot,)* T: StorageType>
-            WithBuffer<T> for slots!($l $(, $ls)*)
-        {
-            fn append_lookup<'a, 'l: 'a>(
-                sources: &Self::Sources<'l>,
-                buffer: &'a Buffer<T>,
-            ) -> <Self::Appended<Buffer<T>> as InputShape>::Sources<'a> {
-                let slots!($x $(, $xs)*) = sources;
-                ($x.clone(), $($xs.clone(),)* Source::Buffer(buffer))
-            }
-        }
-    };
-}
-
-// generate flat binding tuples up to the same arity as Shape
-macro_rules! impl_inputs {
-    ($first:ident:$head:ident, $($rest:ident:$tail:ident),+) => {
-        impl_joins!([$first:$head] $($rest:$tail),+);
-
-        impl<$first: InputSlot, $($rest: InputSlot),+>
-            InputSignature for ($first, $($rest,)+) {
-            const INPUTS: &'static [InputBinding] = &[
-                $first::BINDING, $($rest::BINDING,)+
-            ];
-        }
-
-        impl<$first: InputSlot, $($rest: InputSlot),+>
-            InputShape for ($first, $($rest,)+) {
-            type Buffers<'a> = (&'a Buffer<$first::Element>, $(&'a Buffer<$rest::Element>,)+);
-            type Sources<'a> = (
-                Source<'a, $first::Element>,
-                $(Source<'a, $rest::Element>,)+
+pub(crate) fn bind<'a>(
+    gpu: &Gpu,
+    buffers: &'a [(Allocation, InputBinding)],
+) -> Result<Vec<BoundInput<'a>>> {
+    ensure!(!buffers.is_empty(), "invalid input count");
+    let len = buffers[0].0.len;
+    buffers
+        .iter()
+        .enumerate()
+        .map(|(i, (buffer, binding))| {
+            let binding = *binding;
+            ensure!(
+                buffer.gpu.device() == gpu.device(),
+                "input and stream belong to different GPU devices"
             );
-            type Resolved = (Buffer<$first::Element>, $(Buffer<$rest::Element>,)+);
-            type Appended<T: InputSlot> = ($first, $($rest,)+ T);
-
-            fn resolve(
-                sources: &Self::Sources<'_>,
-                builder: &mut ComputeGraphBuilder,
-            ) -> Result<Self::Resolved> {
-                let ($head, $($tail,)+) = sources;
-                Ok((builder.resolve($head)?, $(builder.resolve($tail)?,)+))
-            }
-
-            fn borrow(resolved: &Self::Resolved) -> Self::Buffers<'_> {
-                let ($head, $($tail,)+) = resolved;
-                ($head, $($tail,)+)
-            }
-
-            fn bind<'a>(gpu: &Gpu, buffers: Self::Buffers<'a>) -> Result<impl AsRef<[BoundInput<'a>]>> {
-                let ($head, $($tail,)+) = buffers;
-
-                let bindings = [
-                    BoundInput::bind::<$first>(gpu, $head)?,
-                    $(BoundInput::bind::<$rest>(gpu, $tail)?,)+
-                ];
-
-                for (index, input) in bindings.iter().enumerate().skip(1) {
-                    ensure!(
-                        matches!(input.binding, InputBinding::Buffer(_)) || input.len == bindings[0].len,
-                        "zip requires equal lengths, input {index} has {} elements, expected {}",
-                        input.len, bindings[0].len
-                    );
+            ensure!(
+                buffer.ty == binding.ty(),
+                "input {i} has an unexpected element type"
+            );
+            match binding {
+                InputBinding::Element(_) => ensure!(
+                    buffer.len == len,
+                    "zip requires equal lengths, input {i} has {} elements, expected {len}",
+                    buffer.len
+                ),
+                InputBinding::Buffer(_) => {
+                    ensure!(buffer.len != 0, "lookup buffers must be nonempty")
                 }
-
-                Ok(bindings)
             }
-        }
-
-        impl_inputs!($($rest:$tail),+);
-    };
-    ($last:ident:$value:ident) => {};
+            Ok(BoundInput {
+                raw: &buffer.raw,
+                binding,
+                len: buffer.len,
+            })
+        })
+        .collect()
 }
-
-impl_inputs!(A:a, B:b, C:c, D:d, E:e, F:f, G:g, H:h, I:i, J:j, K:k, L:l);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Pipeline, Sum, execution::Commands, source::Producer};
+    use crate::{Expression, Sum};
 
     #[test]
     fn resolve_mixed_sources_in_binding_order() -> Result<()> {
-        struct Constant<'a>(&'a Gpu);
-
-        impl Producer<i32> for Constant<'_> {
-            fn prepare(&self, builder: &mut ComputeGraphBuilder) -> Result<Buffer<i32>> {
-                let output = self.0.allocate(1)?;
-                builder.push(Commands::copy_identity(self.0, -7i32, &output)?);
-                Ok(output)
-            }
-        }
-
-        type Inputs = (u32, Buffer<i32>);
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[1u32, 2])?;
-        let mut builder = ComputeGraphBuilder::new(&gpu);
-        let single = u32::resolve(&Source::Buffer(&input), &mut builder)?;
-        let sources = (
-            Source::Buffer(u32::borrow(&single)),
-            Source::deferred(Constant(&gpu)),
-        );
-        let resolved = Inputs::resolve(&sources, &mut builder)?;
-        let buffers = Inputs::borrow(&resolved);
-        Inputs::bind(&gpu, buffers)?;
-        let (elements, lookup) = buffers;
-        assert_eq!(elements.raw(), input.raw());
-        builder.finish().run()?;
-        assert_eq!(lookup.readback()?, [-7]);
+        let lookup = gpu.upload(&[-7i32])?;
+        let mut buffers = [
+            (input.allocation.clone(), InputBinding::Element(Type::U32)),
+            (lookup.allocation.clone(), InputBinding::Buffer(Type::I32)),
+        ];
+        let bound = bind(&gpu, &buffers)?;
+        assert_eq!(bound[0].raw, input.raw());
+        assert_eq!(bound[1].raw, lookup.raw());
+        buffers[0].1 = InputBinding::Element(Type::I32);
+        assert!(bind(&gpu, &buffers).is_err());
+        let indices = input.iter().inclusive_prefix_scan(Sum);
+        let output = indices
+            .with_buffer(&lookup)
+            .map(|(i, t)| t.get(i - 1).unwrap_or(0))
+            .run()?;
+        assert_eq!(output.readback()?, [-7, 0]);
         Ok(())
     }
 
@@ -311,15 +174,15 @@ mod tests {
         let c = gpu.upload(&[1.5f32, 2.5, 3.5])?;
         let output = gpu.allocate(3)?;
 
-        let pipeline = Pipeline::<u32>::new()
+        let pipeline = a
+            .iter()
             .map(|x| x * 2)
-            .zip::<i32>()
-            .zip::<f32>()
+            .zip(&b.iter())
+            .zip(&c.iter())
             .enumerate()
             .map(|(i, ((x, y), z))| y.lt(0).select(z, (x + i).eq(7).select(1.0f32, 0.0f32)));
 
-        let compiled = pipeline.compile(&gpu)?;
-        let plan = compiled.prepare_into((&a, &b, &c), &output)?;
+        let plan = pipeline.compile_into(&output)?;
 
         assert_eq!(plan.dispatch_count(), 1);
 
@@ -344,36 +207,37 @@ mod tests {
         let empty = gpu.allocate::<u32>(0)?;
         let other = Gpu::new()?.allocate::<u32>(2)?;
 
-        let add = Pipeline::<u32>::new()
-            .zip::<u32>()
-            .map(|(x, y)| x + y)
-            .compile(&gpu)?;
+        fn add<'a>(x: &'a Buffer<u32>, y: &'a Buffer<u32>) -> crate::Stream<'a, u32> {
+            x.iter().zip(&y.iter()).map(|(x, y)| x + y)
+        }
 
         for error in [
-            add.run((&a, &short)).unwrap_err(),
-            add.run_into((&empty, &b), &short).unwrap_err(),
-            add.prepare_into((&short, &a), &b).unwrap_err(),
+            add(&a, &short).run().unwrap_err(),
+            add(&empty, &b).compile_into(&short).unwrap_err(),
+            add(&short, &a).compile_into(&b).unwrap_err(),
         ] {
             assert!(error.to_string().contains("equal lengths"));
         }
 
         assert!(
-            add.run((&a, &other))
+            add(&a, &other)
+                .run()
                 .unwrap_err()
                 .to_string()
                 .contains("different GPU devices")
         );
         assert!(
-            add.prepare_into((&a, &b), &b)
+            add(&a, &b)
+                .compile_into(&b)
                 .unwrap_err()
                 .to_string()
                 .contains("distinct input")
         );
-        assert!(add.prepare_into((&a, &b), &short).is_err());
+        assert!(add(&a, &b).compile_into(&short).is_err());
 
         assert_eq!(b.readback()?, [3, 4]);
-        assert_eq!(add.run((&a, &a))?.readback()?, [2, 4]);
-        assert!(add.run((&empty, &empty))?.is_empty());
+        assert_eq!(add(&a, &a).run()?.readback()?, [2, 4]);
+        assert!(add(&empty, &empty).run()?.is_empty());
 
         Ok(())
     }
@@ -385,25 +249,46 @@ mod tests {
         let b = (0..4099u32).map(|i| i % 17).collect::<Vec<_>>();
         let expected = a.iter().zip(&b).map(|(x, y)| x * y).sum::<u32>();
 
-        let dot = Pipeline::<u32>::new()
-            .zip::<u32>()
+        let dot = Expression::<u32>::new()
+            .zip::<u32>(1)
             .map(|(x, y)| x * y)
-            .reduce(Sum)
-            .compile(&gpu)?;
-        let sources = dot.wgsl().collect::<Vec<_>>();
+            .reduce(Sum);
+        let sources = [
+            dot.initial_wgsl(vec![
+                InputBinding::Element(Type::U32),
+                InputBinding::Element(Type::U32),
+            ]),
+            dot.partial_wgsl(),
+        ];
 
         assert!(sources[0].contains("transform(input[i], input1[i])"));
         assert!(!sources[1].contains("input1"));
 
         let output = gpu.allocate(1)?;
 
-        dot.run_into((&gpu.upload(&a)?, &gpu.upload(&b)?), &output)?;
+        let left = gpu.upload(&a)?;
+        let right = gpu.upload(&b)?;
+        left.iter()
+            .zip(&right.iter())
+            .map(|(x, y)| x * y)
+            .reduce(Sum)
+            .compile_into(&output)?
+            .run()?;
 
         assert_eq!(output.readback()?, [expected]);
 
         let empty = gpu.allocate::<u32>(0)?;
 
-        assert_eq!(dot.run((&empty, &empty))?.readback()?, [0]);
+        assert_eq!(
+            empty
+                .iter()
+                .zip(&empty.iter())
+                .map(|(x, y)| x * y)
+                .reduce(Sum)
+                .run()?
+                .readback()?,
+            [0]
+        );
 
         Ok(())
     }
@@ -417,8 +302,8 @@ mod tests {
             .collect::<Vec<_>>();
         let states = (0..len).map(|i| (i % 7 == 0) as u32).collect::<Vec<_>>();
 
-        let deltas = Pipeline::<u32>::new()
-            .zip::<u32>()
+        let deltas = Expression::<u32>::new()
+            .zip::<u32>(1)
             .map(|(byte, state)| state.eq(0).select(byte.eq(123).select(1i32, -1i32), 0i32));
 
         let input = gpu.upload(&bytes)?;
@@ -428,15 +313,27 @@ mod tests {
             (deltas.inclusive_prefix_scan(Sum), true),
             (deltas.exclusive_prefix_scan(Sum), false),
         ] {
-            let compiled = scan.compile(&gpu)?;
-            let output = compiled.run((&input, &flags))?.readback()?;
+            let stream = input
+                .iter()
+                .zip(&flags.iter())
+                .map(|(byte, state)| state.eq(0).select(byte.eq(123).select(1i32, -1i32), 0i32));
+            let output = if inclusive {
+                stream.inclusive_prefix_scan(Sum)
+            } else {
+                stream.exclusive_prefix_scan(Sum)
+            }
+            .run()?
+            .readback()?;
 
             assert_eq!(output.len(), len);
             assert!(
-                compiled
-                    .wgsl()
-                    .skip(1)
-                    .all(|source| !source.contains("input1"))
+                scan.kernels(vec![
+                    InputBinding::Element(Type::U32),
+                    InputBinding::Element(Type::U32)
+                ])
+                .into_iter()
+                .skip(1)
+                .all(|kernel| !kernel.source.contains("input1"))
             );
 
             let mut depth = 0;

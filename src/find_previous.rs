@@ -1,8 +1,11 @@
 use anyhow::Result;
 
 use crate::{
-    CompiledPipeline, Expr, Gpu, InputShape, Monoid, Pipeline, StorageType,
-    compiled::CompiledOperation,
+    Buffer, Expr, Expression, Gpu, Monoid, StorageType,
+    compiled::Kernel,
+    execution::Commands,
+    graph::Operation,
+    input::{BoundInput, InputBinding},
     ir::{Graph, NodeId},
     monoid::SymbolicMonoid,
     reduction::ReduceConfig,
@@ -13,9 +16,8 @@ use crate::{
 pub(crate) const WIDTH: u32 = 32;
 pub(crate) const LEVELS: usize = u32::BITS.div_ceil(WIDTH.ilog2()) as usize;
 
-/// a search over the mapped values of a pipeline
-pub struct FindPrevious<I: InputShape, O: StorageType> {
-    pipeline: Pipeline<I, O>,
+pub(crate) struct FindPrevious<O: StorageType> {
+    expression: Expression<O>,
     monoid: SymbolicMonoid<O>,
     predicate: SymbolicPredicate,
 }
@@ -43,84 +45,86 @@ impl SymbolicPredicate {
     }
 }
 
-impl<I: InputShape, O: StorageType> Pipeline<I, O> {
-    /// returns the nearest matching index strictly before each position, or `u32::MAX`
-    ///
-    /// the search kernel uses eight storage bindings for values, summaries and indices
-    ///
-    /// the predicate receives a previous value or block summary and the current value
-    /// for every nonempty pair of blocks with summaries `a` and `b`, it must satisfy
-    /// `p(combine(a, b), x) == (p(a, x) || p(b, x))`
-    ///
-    /// for example, a minimum below the current value proves a smaller value exists
-    /// equality with the minimum cannot tell whether a block contains the current value
-    ///
-    /// the library does not check this law and incompatible predicates can give wrong indices
-    ///
-    /// ```
-    /// use pleasant::{Gpu, Min, Pipeline};
-    ///
-    /// # fn main() -> anyhow::Result<()> {
-    /// let gpu = Gpu::new()?;
-    /// let depths = gpu.upload(&[0i32, 1, 2, 2, 1])?;
-    /// let parents = Pipeline::<i32>::new()
-    ///     .find_previous(Min, |previous, current| previous.lt(current))
-    ///     .compile(&gpu)?;
-    ///
-    /// assert_eq!(parents.run(&depths)?.readback()?, [u32::MAX, 0, 1, 1, 0]);
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// ```compile_fail
-    /// use pleasant::{Min, Pipeline};
-    /// let _ = Pipeline::<u32>::new().find_previous(Min, |a, b| a + b);
-    /// ```
+impl<O: StorageType> Expression<O> {
     pub fn find_previous(
         &self,
         monoid: impl Monoid<O>,
         predicate: impl for<'a> FnOnce(Expr<'a, O>, Expr<'a, O>) -> Expr<'a, bool>,
-    ) -> FindPrevious<I, O> {
+    ) -> FindPrevious<O> {
         FindPrevious {
-            pipeline: self.clone(),
+            expression: self.clone(),
             monoid: SymbolicMonoid::new(monoid),
             predicate: SymbolicPredicate::new(predicate),
         }
     }
 }
 
-impl<I: InputShape, O: StorageType> FindPrevious<I, O> {
+impl<O: StorageType> FindPrevious<O> {
     pub fn predicate_wgsl(&self) -> String {
         self.predicate.wgsl()
     }
 
-    pub fn compile(&self, gpu: &Gpu) -> Result<CompiledPipeline<I, u32>> {
-        let pipeline = &self.pipeline;
-        let transform = (!pipeline.is_identity())
-            .then(|| pipeline.kernel().compile(gpu, "pleasant search transform"))
-            .transpose()?;
-
+    fn kernels(&self, inputs: Vec<InputBinding>) -> (Option<Kernel>, Kernel, Kernel) {
+        let transform = (inputs.len() != 1 || !self.expression.is_identity())
+            .then(|| self.expression.kernel(inputs));
         let config = ReduceConfig {
             workgroup_size: WIDTH,
             items_per_thread: 1,
         };
-
         let summarize = wgsl::emit_reduce(&self.monoid, None, config);
         let search = wgsl::emit_find_previous::<O>(&self.predicate_wgsl());
+        (transform, summarize, search)
+    }
+}
 
-        let operation = CompiledOperation::FindPrevious {
-            transform,
-            summarize: summarize.compile(gpu, "pleasant search summaries")?,
-            search: search.compile(gpu, "pleasant find previous")?,
+impl<T: StorageType> Operation<u32> for FindPrevious<T> {
+    fn prepare(
+        &self,
+        gpu: &Gpu,
+        input: &[BoundInput<'_>],
+        output: &Buffer<u32>,
+    ) -> Result<Commands> {
+        let (transform, summarize, search) = self.kernels(BoundInput::signature(input));
+        let summarize = summarize.compile(gpu, "pleasant search summaries")?;
+        let search = search.compile(gpu, "pleasant find previous")?;
+        let mut dispatches = Vec::new();
+        let len = input[0].len;
+        let mapped;
+        let values = if let Some(transform) = transform {
+            let transform = transform.compile(gpu, "pleasant search transform")?;
+            mapped = gpu.allocate::<T>(len)?;
+            dispatches.push(transform.prepare_dispatch(gpu, input, &mapped)?);
+            BoundInput::new(&mapped)
+        } else {
+            input[0]
         };
 
-        Ok(CompiledPipeline::new(gpu, operation))
+        // the top level fits in one block and never needs a summary of its own
+        let mut levels = Vec::new();
+        let mut count = summarize.summary_count(len);
+
+        while count > 1 {
+            levels.push(gpu.allocate::<T>(count)?);
+            count = summarize.summary_count(count);
+        }
+
+        // the shader has a fixed layout, so unused levels reuse the first read binding
+        let mut bindings = [values; LEVELS];
+        for (level, summaries) in levels.iter().enumerate() {
+            dispatches.push(summarize.prepare_dispatch(gpu, &[bindings[level]], summaries)?);
+            bindings[level + 1] = BoundInput::new(summaries);
+        }
+
+        dispatches.push(search.prepare_dispatch(gpu, &bindings, output)?);
+
+        Ok(Commands::Compute(dispatches))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::Type;
     use crate::{BitOr, Max, Min, Sum};
 
     #[test]
@@ -164,9 +168,6 @@ mod tests {
     #[test]
     fn previous_smaller_across_block_boundaries() -> Result<()> {
         let gpu = Gpu::new()?;
-        let search = Pipeline::<i32>::new()
-            .find_previous(Min, |a, b| a.lt(b))
-            .compile(&gpu)?;
 
         for n in [0, 1, 31, 32, 33, 1023, 1024, 1025, 4097] {
             let values = (0..n)
@@ -174,7 +175,10 @@ mod tests {
                 .collect::<Vec<i32>>();
             let input = gpu.upload(&values)?;
             let output = gpu.allocate::<u32>(values.len())?;
-            let plan = search.prepare_into(&input, &output)?;
+            let plan = input
+                .iter()
+                .find_previous(Min, |a, b| a.lt(b))
+                .compile_into(&output)?;
 
             let expected_dispatches = match n {
                 0 => 0,
@@ -198,15 +202,14 @@ mod tests {
         let depths = gpu.allocate::<i32>(deltas.len())?;
         let parents = gpu.allocate::<u32>(deltas.len())?;
 
-        let scan = Pipeline::<i32>::new()
+        let scan = deltas
+            .iter()
             .exclusive_prefix_scan(Sum)
-            .compile(&gpu)?
-            .prepare_into(&deltas, &depths)?;
-
-        let search = Pipeline::<i32>::new()
+            .compile_into(&depths)?;
+        let search = depths
+            .iter()
             .find_previous(Min, |a, b| a.lt(b))
-            .compile(&gpu)?
-            .prepare_into(&depths, &parents)?;
+            .compile_into(&parents)?;
 
         gpu.submit(|encoder| {
             scan.encode(encoder);
@@ -220,14 +223,14 @@ mod tests {
     #[test]
     fn distant_flags_and_reused_plan() -> Result<()> {
         let gpu = Gpu::new()?;
-        let search = Pipeline::<u32>::new()
-            .find_previous(BitOr, |flags, _| (flags & 2).ne(0))
-            .compile(&gpu)?;
 
         let mut values = vec![1u32; 65_539];
         let input = gpu.upload(&values)?;
         let output = gpu.allocate(values.len())?;
-        let plan = search.prepare_into(&input, &output)?;
+        let plan = input
+            .iter()
+            .find_previous(BitOr, |flags, _| (flags & 2).ne(0))
+            .compile_into(&output)?;
 
         plan.run()?;
         assert_eq!(output.readback()?, vec![u32::MAX; values.len()]);
@@ -253,12 +256,11 @@ mod tests {
     #[test]
     fn mapped_zipped_inputs_search_float_values() -> Result<()> {
         let gpu = Gpu::new()?;
-        let search = Pipeline::<u32>::new()
-            .zip::<f32>()
+        let search = Expression::<u32>::new()
+            .zip::<f32>(1)
             .enumerate()
             .map(|(i, (a, b))| i.eq(a).select(b, -1.0))
-            .find_previous(Max, |a, b| a.ge(b))
-            .compile(&gpu)?;
+            .find_previous(Max, |a, b| a.ge(b));
 
         let indices = (0..1100u32).map(|i| i & !1).collect::<Vec<_>>();
         let floats = (0..1100).map(|i| (i % 91) as f32).collect::<Vec<_>>();
@@ -270,12 +272,33 @@ mod tests {
         let a = gpu.upload(&indices)?;
         let b = gpu.upload(&floats)?;
 
-        assert_eq!(search.wgsl().len(), 3);
+        assert!(
+            search
+                .kernels(vec![
+                    InputBinding::Element(Type::U32),
+                    InputBinding::Element(Type::F32)
+                ])
+                .0
+                .is_some()
+        );
         assert_eq!(
-            search.run((&a, &b))?.readback()?,
+            a.iter()
+                .zip(&b.iter())
+                .enumerate()
+                .map(|(i, (a, b))| i.eq(a).select(b, -1.0))
+                .find_previous(Max, |a, b| a.ge(b))
+                .run()?
+                .readback()?,
             reference(&values, |a, b| a >= b)
         );
-        assert!(search.run((&a, &gpu.upload(&[1.0f32])?)).is_err());
+        assert!(
+            a.iter()
+                .zip(&gpu.upload(&[1.0f32])?.iter())
+                .map(|(_, x)| x)
+                .find_previous(Max, |a, b| a.ge(b))
+                .compile()
+                .is_err()
+        );
 
         Ok(())
     }
@@ -287,10 +310,10 @@ mod tests {
             .map(|i| (i % 7) as u16 * 10000)
             .collect::<Vec<_>>();
         let input = gpu.upload(&values)?;
-        let previous = Pipeline::<u16>::new()
+        let previous = input
+            .iter()
             .find_previous(Min, |a, b| a.lt(b))
-            .compile(&gpu)?
-            .run(&input)?
+            .run()?
             .readback()?;
         for (i, &j) in previous.iter().enumerate() {
             assert_eq!(j, if i % 7 == 0 { u32::MAX } else { i as u32 - 1 });
@@ -305,11 +328,16 @@ mod tests {
             .map(|i| ((i * 37 + i / 29) % 251) as u8)
             .collect::<Vec<_>>();
         let input = gpu.upload(&values)?;
-        let search = Pipeline::<u8>::new()
+        let search = Expression::<u8>::new().find_previous(Min, |a, b| a.lt(b));
+        let (transform, summarize, search) = search.kernels(vec![InputBinding::Element(Type::U8)]);
+        assert!(transform.is_none());
+        assert!(!summarize.source.contains("atomic"));
+        assert!(!search.source.contains("atomic"));
+        let previous = input
+            .iter()
             .find_previous(Min, |a, b| a.lt(b))
-            .compile(&gpu)?;
-        assert!(search.wgsl().all(|s| !s.contains("atomic")));
-        let previous = search.run(&input)?.readback()?;
+            .run()?
+            .readback()?;
         let mut stack: Vec<usize> = Vec::new();
         for (i, &x) in values.iter().enumerate() {
             while stack.last().is_some_and(|&j| values[j] >= x) {

@@ -201,16 +201,12 @@ fn collect_arguments(graph: &Graph) -> BTreeMap<u32, Type> {
 }
 
 pub(crate) struct Transform {
-    pub(super) inputs: &'static [InputBinding],
+    pub(super) inputs: Vec<InputBinding>,
     pub(super) source: String,
     uses_index: bool,
 }
 
-pub(crate) fn emit_transform(
-    graph: &Graph,
-    root: NodeId,
-    inputs: &'static [InputBinding],
-) -> Transform {
+pub(crate) fn emit_transform(graph: &Graph, root: NodeId, inputs: Vec<InputBinding>) -> Transform {
     let arguments = inputs
         .iter()
         .enumerate()
@@ -226,6 +222,7 @@ pub(crate) fn emit_transform(
 }
 
 impl Transform {
+    #[cfg(test)]
     pub(crate) fn standalone(self) -> String {
         let mut source = String::new();
 

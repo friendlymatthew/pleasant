@@ -1,77 +1,78 @@
+use crate::{
+    StorageType,
+    buffer::Allocation,
+    graph::{ComputeGraphBuilder, Operation},
+    input::Input,
+};
+use anyhow::Result;
 use std::{
-    marker::PhantomData,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use anyhow::Result;
+/// one id per deferred operation, shared by every branch that uses it
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ProducerId(u64);
 
-use crate::{Buffer, CompiledPipeline, Gpu, InputShape, StorageType, graph::ComputeGraphBuilder};
-
-pub trait Producer<T: StorageType> {
-    fn prepare(&self, builder: &mut ComputeGraphBuilder) -> Result<Buffer<T>>;
-}
-
-/// resolve dependencies before preparing this operation in the same graph
-pub(crate) struct OperationProducer<'a, I: InputShape, F> {
-    pub(crate) inputs: I::Sources<'a>,
-    pub(crate) compile: F,
-}
-
-impl<I, O, F> Producer<O> for OperationProducer<'_, I, F>
-where
-    I: InputShape,
-    O: StorageType,
-    F: Fn(&Gpu) -> Result<CompiledPipeline<I, O>>,
-{
-    fn prepare(&self, builder: &mut ComputeGraphBuilder) -> Result<Buffer<O>> {
-        let resolved = I::resolve(&self.inputs, builder)?;
-        let compiled = (self.compile)(builder.gpu())?;
-        compiled.prepare_in(I::borrow(&resolved), builder)
-    }
-}
-
-/// cloning a source preserves its key, even if the original stream is dropped
-#[derive(Clone, Copy)]
-pub struct ProducerId<T> {
-    key: u64,
-    marker: PhantomData<T>,
-}
-
-impl<T> ProducerId<T> {
+impl ProducerId {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let key = NEXT
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-            .expect("producer ID space exhausted");
-        Self {
-            key,
-            marker: PhantomData,
-        }
+            .expect("producer id space exhausted");
+        Self(key)
+    }
+}
+
+type Prepare<'a> = dyn Fn(&mut ComputeGraphBuilder, Option<&Allocation>) -> Result<Allocation> + 'a;
+
+#[derive(Clone)]
+pub(crate) struct Producer<'a> {
+    id: ProducerId,
+    prepare: Rc<Prepare<'a>>,
+}
+
+impl Producer<'_> {
+    pub(crate) fn id(&self) -> ProducerId {
+        self.id
     }
 
-    pub(crate) fn key(self) -> u64 {
-        self.key
+    pub(crate) fn prepare(
+        &self,
+        builder: &mut ComputeGraphBuilder,
+        destination: Option<&Allocation>,
+    ) -> Result<Allocation> {
+        (self.prepare)(builder, destination)
     }
 }
 
 #[derive(Clone)]
-pub enum Source<'a, T: StorageType> {
-    /// data that already exists on the gpu
-    Buffer(&'a Buffer<T>),
-    /// data that will be produced by another computation
-    /// when we compile the graph
-    Deferred {
-        id: ProducerId<T>,
-        producer: Rc<dyn Producer<T> + 'a>,
-    },
+pub(crate) enum Source<'a> {
+    Buffer(&'a Allocation),
+    Deferred(Producer<'a>),
 }
 
-impl<'a, T: StorageType> Source<'a, T> {
-    pub(crate) fn deferred(producer: impl Producer<T> + 'a) -> Self {
-        Self::Deferred {
+impl<'a> Source<'a> {
+    pub(crate) fn deferred<T: StorageType>(
+        inputs: Rc<[Input<'a>]>,
+        operation: impl Operation<T> + 'a,
+    ) -> Self {
+        Self::Deferred(Producer {
             id: ProducerId::new(),
-            producer: Rc::new(producer),
+            prepare: Rc::new(move |builder, destination| {
+                let output = destination.map(Allocation::typed::<T>).transpose()?;
+                Ok(builder
+                    .record(&inputs, &operation, output.as_ref())?
+                    .allocation)
+            }),
+        })
+    }
+
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Buffer(a), Self::Buffer(b)) => a.raw == b.raw,
+            (Self::Deferred(a), Self::Deferred(b)) => a.id() == b.id(),
+            _ => false,
         }
     }
 }

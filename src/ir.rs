@@ -202,8 +202,8 @@ impl Graph {
         })
     }
 
-    /// import the right branch of a zip with its bindings after the left inputs
-    pub(crate) fn import<R: Remap>(&self, other: &Graph, roots: &R, offset: u32) -> R {
+    /// import reachable nodes using the merged binding slots
+    pub(crate) fn import<R: Remap>(&self, other: &Graph, roots: &R, slots: &[usize]) -> R {
         let live = other.reachable_roots(roots);
         let mut ids = vec![None; live.len()];
         for (id, mut item) in other.iter() {
@@ -211,7 +211,7 @@ impl Graph {
                 continue;
             }
             item.node = match item.node {
-                Node::Arg(index) => Node::Arg(offset + index),
+                Node::Arg(index) => Node::Arg(slots[index as usize] as u32),
                 node => node.map_operands(|arg| ids[arg.index()].expect("operand precedes user")),
             };
             ids[id.index()] = Some(self.push_node(item));

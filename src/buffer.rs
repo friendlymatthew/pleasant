@@ -1,11 +1,10 @@
 use anyhow::{Context, Result, ensure};
-use std::{collections::HashMap, marker::PhantomData, sync::mpsc};
+use std::{marker::PhantomData, sync::mpsc};
 
 use crate::{
-    Gpu, Pipeline, Stream,
+    Gpu, Stream,
     gpu::capture_errors,
-    source::{ProducerId, Source},
-    types::StorageType,
+    types::{StorageType, Type},
 };
 use wgpu::BufferUsages;
 
@@ -17,42 +16,46 @@ use wgpu::BufferUsages;
 /// ```
 #[derive(Debug, Clone)]
 pub struct Buffer<T: StorageType> {
-    allocation: Allocation,
+    pub(crate) allocation: Allocation,
     marker: PhantomData<T>,
 }
 
 #[derive(Debug, Clone)]
-struct Allocation {
-    gpu: Gpu,
-    raw: wgpu::Buffer,
-    len: usize,
+pub(crate) struct Allocation {
+    pub(crate) gpu: Gpu,
+    pub(crate) raw: wgpu::Buffer,
+    pub(crate) len: usize,
+    pub(crate) ty: Type,
 }
 
-// keep untyped allocations private so the producer key determines
-// the element type on lookup
-#[derive(Default)]
-pub(crate) struct ProducerCache(HashMap<u64, Allocation>);
-
-impl ProducerCache {
-    pub(crate) fn get<T: StorageType>(&self, id: ProducerId<T>) -> Option<Buffer<T>> {
-        self.0.get(&id.key()).map(|allocation| Buffer {
-            allocation: allocation.clone(),
+impl Allocation {
+    pub(crate) fn typed<T: StorageType>(&self) -> Result<Buffer<T>> {
+        ensure!(self.ty == T::TYPE, "unexpected buffer element type");
+        Ok(Buffer {
+            allocation: self.clone(),
             marker: PhantomData,
         })
-    }
-
-    pub(crate) fn insert<T: StorageType>(&mut self, id: ProducerId<T>, buffer: &Buffer<T>) {
-        self.0.insert(id.key(), buffer.allocation.clone());
     }
 }
 
 impl<T: StorageType> Buffer<T> {
+    /// start a lazy stream over this buffer
+    ///
+    /// ```
+    /// # fn main() -> anyhow::Result<()> {
+    /// let gpu = pleasant::Gpu::new()?;
+    /// let input = gpu.upload(&[1u32, 2])?;
+    /// let graph = input.iter().map(|x| x + 1).compile()?;
+    /// let output = graph.run()?;
+    /// assert_eq!(output.readback()?, [2, 3]);
+    /// input.write(&[4, 5])?;
+    /// let output = graph.run()?;
+    /// assert_eq!(output.readback()?, [5, 6]);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn iter(&self) -> Stream<'_, T> {
-        Stream {
-            gpu: &self.allocation.gpu,
-            inputs: Source::Buffer(self),
-            pipeline: Pipeline::new(),
-        }
+        Stream::from_buffer(self)
     }
 
     pub(crate) fn allocate(gpu: &Gpu, len: usize) -> Result<Self> {
@@ -81,6 +84,7 @@ impl<T: StorageType> Buffer<T> {
 
         Ok(Self {
             allocation: Allocation {
+                ty: T::TYPE,
                 gpu: gpu.clone(),
                 raw,
                 len,

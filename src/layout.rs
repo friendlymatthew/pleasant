@@ -9,13 +9,16 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub(crate) struct KernelLayout {
-    pub inputs: &'static [InputBinding],
+    pub inputs: Vec<InputBinding>,
     pub outputs: &'static [Type],
 }
 
 impl KernelLayout {
-    pub(crate) fn new(inputs: &'static [InputBinding], outputs: &'static [Type]) -> Self {
-        Self { inputs, outputs }
+    pub(crate) fn new(inputs: &[InputBinding], outputs: &'static [Type]) -> Self {
+        Self {
+            inputs: inputs.to_vec(),
+            outputs,
+        }
     }
 
     pub(crate) fn lengths_binding(&self) -> Option<usize> {
@@ -145,7 +148,7 @@ impl KernelLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Gpu, InputShape, input::InputSignature};
+    use crate::{Gpu, input::bind};
 
     #[test]
     fn lookup_and_element_bindings_are_distinct() -> Result<()> {
@@ -153,9 +156,18 @@ mod tests {
         let values = gpu.upload(&[1u32, 2])?;
         let output = gpu.allocate::<u32>(2)?;
 
-        let layout = KernelLayout::new(<(u32, Buffer<u32>)>::INPUTS, &[Type::U32]);
-        let lookup = <(u32, Buffer<u32>)>::bind(&gpu, (&values, &values))?;
-        let zipped = <(u32, u32)>::bind(&gpu, (&values, &values))?;
+        let element = InputBinding::Element(Type::U32);
+        let layout = KernelLayout::new(&[element, InputBinding::Buffer(Type::U32)], &[Type::U32]);
+        let lookup_inputs = [
+            (values.allocation.clone(), element),
+            (values.allocation.clone(), InputBinding::Buffer(Type::U32)),
+        ];
+        let zipped_inputs = [
+            (values.allocation.clone(), element),
+            (values.allocation.clone(), element),
+        ];
+        let lookup = bind(&gpu, &lookup_inputs)?;
+        let zipped = bind(&gpu, &zipped_inputs)?;
 
         layout.validate(lookup.as_ref(), &[&output])?;
         assert!(layout.validate(zipped.as_ref(), &[&output]).is_err());

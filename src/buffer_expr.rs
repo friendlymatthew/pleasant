@@ -80,7 +80,7 @@ impl<T: StorageType> IntoShape for BufferExpr<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Gpu, Min, Pipeline, Sum};
+    use crate::{Expression, Gpu, Min, Stream, Sum};
     use anyhow::Result;
 
     #[test]
@@ -105,8 +105,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "cannot combine expressions from different graphs")]
     fn rejects_foreign_handles() {
-        let a = Pipeline::<u32>::new().with_buffer::<u32>();
-        let b = Pipeline::<u32>::new();
+        let a = Expression::<u32>::new().with_buffer::<u32>(1);
+        let b = Expression::<u32>::new();
 
         a.map(|(_, table)| {
             let _ = b.map(|_| table);
@@ -120,13 +120,13 @@ mod tests {
         let indices = gpu.upload(&[2u32, 0, 2, 3, u32::MAX])?;
         let values = gpu.upload(&[11i32, 13, 17])?;
         let output = gpu.allocate::<i32>(5)?;
-        let lookup = Pipeline::<u32>::new()
-            .with_buffer::<i32>()
+        let lookup = indices
+            .iter()
+            .with_buffer(&values)
             .map(|(i, table)| (table, i))
-            .map(|(table, i)| table.get(i).unwrap_or(-1))
-            .compile(&gpu)?;
+            .map(|(table, i)| table.get(i).unwrap_or(-1));
 
-        let plan = lookup.prepare_into((&indices, &values), &output)?;
+        let plan = lookup.compile_into(&output)?;
         assert_eq!(plan.dispatch_count(), 1);
         plan.run()?;
 
@@ -143,17 +143,26 @@ mod tests {
     #[test]
     fn mixed_bindings_reject_empty_lookups() -> Result<()> {
         let gpu = Gpu::new()?;
-        let pipeline = Pipeline::<u32>::new()
-            .with_buffer::<u32>()
-            .zip::<u32>()
-            .with_buffer::<u32>()
-            .enumerate()
-            .map(|(i, (((index, a), fallback), b))| {
-                let x = a.get(index).unwrap_or(fallback);
-                let y = b.get(i).unwrap_or(100);
-                x + y + a.len() * 1000
-            })
-            .compile(&gpu)?;
+        fn pipeline<'a>(
+            (indices, a, fallback, b): (
+                &'a Buffer<u32>,
+                &'a Buffer<u32>,
+                &'a Buffer<u32>,
+                &'a Buffer<u32>,
+            ),
+        ) -> Stream<'a, u32> {
+            indices
+                .iter()
+                .with_buffer(a)
+                .zip(&fallback.iter())
+                .with_buffer(b)
+                .enumerate()
+                .map(|(i, (((index, a), fallback), b))| {
+                    let x = a.get(index).unwrap_or(fallback);
+                    let y = b.get(i).unwrap_or(100);
+                    x + y + a.len() * 1000
+                })
+        }
 
         let indices = gpu.upload(&[0u32, 1])?;
         let fallback = gpu.upload(&[5u32, 6])?;
@@ -166,39 +175,39 @@ mod tests {
             (&indices, &one, &fallback, &empty),
             (&empty, &empty, &empty, &one),
         ] {
-            let err = pipeline.run(inputs).unwrap_err();
+            let err = pipeline(inputs).run().unwrap_err();
             assert!(err.to_string().contains("lookup buffers must be nonempty"));
         }
         assert_eq!(
-            pipeline
-                .run((&indices, &one, &fallback, &one))?
+            pipeline((&indices, &one, &fallback, &one))
+                .run()?
                 .readback()?,
             [1018, 1106]
         );
         assert_eq!(
-            pipeline
-                .run((&indices, &long, &fallback, &long))?
+            pipeline((&indices, &long, &fallback, &long))
+                .run()?
                 .readback()?,
             [3014, 3016]
         );
         assert!(
-            pipeline
-                .prepare_into((&empty, &one, &empty, &long), &empty)
+            pipeline((&empty, &one, &empty, &long))
+                .compile_into(&empty)
                 .is_err()
         );
-        assert!(pipeline.run((&empty, &one, &empty, &long))?.is_empty());
-        assert!(pipeline.run((&indices, &one, &one, &long)).is_err());
+        assert!(pipeline((&empty, &one, &empty, &long)).run()?.is_empty());
+        assert!(pipeline((&indices, &one, &one, &long)).run().is_err());
         assert!(
-            pipeline
-                .prepare_into((&indices, &fallback, &indices, &long), &fallback)
+            pipeline((&indices, &fallback, &indices, &long))
+                .compile_into(&fallback)
                 .is_err()
         );
 
         let other = Gpu::new()?;
         let foreign = other.allocate(1)?;
         assert!(
-            pipeline
-                .run((&indices, &foreign, &fallback, &long))
+            pipeline((&indices, &foreign, &fallback, &long))
+                .run()
                 .is_err()
         );
         Ok(())
@@ -207,17 +216,16 @@ mod tests {
     #[test]
     fn gathers_across_scan_reduction_and_search_passes() -> Result<()> {
         let gpu = Gpu::new()?;
-        let lookup = Pipeline::<u32>::new()
-            .with_buffer::<i32>()
-            .map(|(i, table)| table.get(i).unwrap_or(0));
-
         let indices = gpu.upload(&(0..4099u32).map(|i| i % 4).collect::<Vec<_>>())?;
         let table = gpu.upload(&[1i32, 2, 3])?;
-        let inputs = (&indices, &table);
+        let lookup = indices
+            .iter()
+            .with_buffer(&table)
+            .map(|(i, table)| table.get(i).unwrap_or(0));
 
-        let scan = lookup.exclusive_prefix_scan(Sum).compile(&gpu)?;
-        let reduce = lookup.reduce(Sum).compile(&gpu)?;
-        let search = lookup.find_previous(Min, |a, b| a.lt(b)).compile(&gpu)?;
+        let scan = lookup.exclusive_prefix_scan(Sum);
+        let reduce = lookup.reduce(Sum);
+        let search = lookup.find_previous(Min, |a, b| a.lt(b));
 
         let mut sum = 0;
         let prefixes = (0..indices.len())
@@ -228,10 +236,10 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        assert_eq!(scan.run(inputs)?.readback()?, prefixes);
-        assert_eq!(reduce.run(inputs)?.readback()?, [sum]);
+        assert_eq!(scan.run()?.readback()?, prefixes);
+        assert_eq!(reduce.run()?.readback()?, [sum]);
 
-        let previous = search.run(inputs)?.readback()?;
+        let previous = search.run()?.readback()?;
         for (i, &parent) in previous.iter().enumerate() {
             let expected = if i == 0 || i % 4 == 3 {
                 u32::MAX
@@ -255,21 +263,21 @@ mod tests {
         let parents = gpu.allocate::<u32>(8)?;
         let output = gpu.allocate::<u32>(8)?;
 
-        let scan = Pipeline::<u32>::new()
+        let scan = starts
+            .iter()
             .exclusive_prefix_scan(Sum)
-            .compile(&gpu)?
-            .prepare_into(&starts, &ranks)?;
+            .compile_into(&ranks)?;
 
-        let search = Pipeline::<i32>::new()
+        let search = depths
+            .iter()
             .find_previous(Min, |a, b| a.lt(b))
-            .compile(&gpu)?
-            .prepare_into(&depths, &parents)?;
+            .compile_into(&parents)?;
 
-        let gather = Pipeline::<u32>::new()
-            .with_buffer::<u32>()
+        let gather = parents
+            .iter()
+            .with_buffer(&ranks)
             .map(|(byte, ranks)| ranks.get(byte).unwrap_or(u32::MAX))
-            .compile(&gpu)?
-            .prepare_into((&parents, &ranks), &output)?;
+            .compile_into(&output)?;
 
         gpu.submit(|encoder| {
             scan.encode(encoder);
@@ -286,13 +294,13 @@ mod tests {
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[4u32, 5])?;
         let table = gpu.upload(&[1i32, 2, 3])?;
-        let pipeline = Pipeline::<u32>::new().with_buffer::<i32>();
+        let pipeline = input.iter().with_buffer(&table);
 
-        let lengths = pipeline.map(|(_, b)| b.len()).compile(&gpu)?;
-        let unused = pipeline.map(|(x, _)| x).compile(&gpu)?;
+        let lengths = pipeline.map(|(_, b)| b.len());
+        let unused = pipeline.map(|(x, _)| x);
 
-        assert_eq!(lengths.run((&input, &table))?.readback()?, [3, 3]);
-        assert_eq!(unused.run((&input, &table))?.readback()?, [4, 5]);
+        assert_eq!(lengths.run()?.readback()?, [3, 3]);
+        assert_eq!(unused.run()?.readback()?, [4, 5]);
         Ok(())
     }
 
@@ -300,13 +308,13 @@ mod tests {
     fn neighboring_reads_guard_wrapped_indices() -> Result<()> {
         let gpu = Gpu::new()?;
         let values = gpu.upload(&[10u32, 20, 30])?;
-        let neighbors = Pipeline::<u32>::new()
+        let neighbors = values
+            .iter()
             .enumerate()
-            .with_buffer::<u32>()
-            .map(|((i, x), data)| data.get(i - 1).unwrap_or(0) + x + data.get(i + 1).unwrap_or(0))
-            .compile(&gpu)?;
+            .with_buffer(&values)
+            .map(|((i, x), data)| data.get(i - 1).unwrap_or(0) + x + data.get(i + 1).unwrap_or(0));
 
-        assert_eq!(neighbors.run((&values, &values))?.readback()?, [30, 60, 50]);
+        assert_eq!(neighbors.run()?.readback()?, [30, 60, 50]);
         Ok(())
     }
 
@@ -315,13 +323,13 @@ mod tests {
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[4u32, 5])?;
         let table = gpu.upload(&[1u8, 2, 3])?;
-        let pipeline = Pipeline::<u32>::new().with_buffer::<u8>();
+        let pipeline = input.iter().with_buffer(&table);
 
-        let lengths = pipeline.map(|(_, b)| b.len()).compile(&gpu)?;
-        let unused = pipeline.map(|(x, _)| x).compile(&gpu)?;
+        let lengths = pipeline.map(|(_, b)| b.len());
+        let unused = pipeline.map(|(x, _)| x);
 
-        assert_eq!(lengths.run((&input, &table))?.readback()?, [3, 3]);
-        assert_eq!(unused.run((&input, &table))?.readback()?, [4, 5]);
+        assert_eq!(lengths.run()?.readback()?, [3, 3]);
+        assert_eq!(unused.run()?.readback()?, [4, 5]);
         Ok(())
     }
 
@@ -329,16 +337,16 @@ mod tests {
     fn packed_lookup_excludes_tail_padding() -> Result<()> {
         let gpu = Gpu::new()?;
         let indices = gpu.upload(&[0u32, 2, 3, 4, u32::MAX])?;
-        let lookup = Pipeline::<u32>::new()
-            .with_buffer::<u16>()
-            .map(|(i, table)| table.get(i).unwrap_or(42))
-            .compile(&gpu)?;
+        let lookup = |table: &Buffer<u16>| {
+            indices
+                .iter()
+                .with_buffer(table)
+                .map(|(i, table)| table.get(i).unwrap_or(42))
+                .run()
+        };
         let table = gpu.upload(&[65535u16, 0, 1234])?;
-        assert_eq!(
-            lookup.run((&indices, &table))?.readback()?,
-            [65535, 1234, 42, 42, 42]
-        );
-        assert!(lookup.run((&indices, &gpu.allocate(0)?)).is_err());
+        assert_eq!(lookup(&table)?.readback()?, [65535, 1234, 42, 42, 42]);
+        assert!(lookup(&gpu.allocate(0)?).is_err());
         Ok(())
     }
 }

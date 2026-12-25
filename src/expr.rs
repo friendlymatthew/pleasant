@@ -10,57 +10,73 @@ use crate::{
 /// arithmetic accepts expressions and literals of the same numeric type
 ///
 /// ```
-/// # use pleasant::Pipeline;
-/// let _ = Pipeline::<u32>::new().zip::<u32>().map(|(x, y)| (x + y) & 255);
+/// # use pleasant::Stream;
+/// fn check(a: Stream<'_, u32>, b: Stream<'_, u32>) {
+///     let _ = a.zip(&b).map(|(x, y)| (x + y) & 255);
+/// }
 /// ```
 ///
 /// signed and unsigned inputs cannot be added
 ///
 /// ```compile_fail,E0277
-/// # use pleasant::Pipeline;
-/// let _ = Pipeline::<u32>::new().zip::<i32>().map(|(x, y)| x + y);
+/// # use pleasant::Stream;
+/// fn check(a: Stream<'_, u32>, b: Stream<'_, i32>) {
+///     let _ = a.zip(&b).map(|(x, y)| x + y);
+/// }
 /// ```
 ///
 /// a floating-point literal cannot be added to an integer expression
 ///
 /// ```compile_fail,E0277
-/// # use pleasant::Pipeline;
-/// let _ = Pipeline::<u32>::new().map(|x| x + 1.0f32);
+/// # use pleasant::Stream;
+/// fn check(a: Stream<'_, u32>) {
+///     let _ = a.map(|x| x + 1.0f32);
+/// }
 /// ```
 ///
 /// bitwise operands must have matching types
 ///
 /// ```compile_fail,E0277
-/// # use pleasant::Pipeline;
-/// let _ = Pipeline::<i32>::new().zip::<u32>().map(|(x, y)| x | y);
+/// # use pleasant::Stream;
+/// fn check(a: Stream<'_, i32>, b: Stream<'_, u32>) {
+///     let _ = a.zip(&b).map(|(x, y)| x | y);
+/// }
 /// ```
 ///
 /// boolean expressions do not support addition
 ///
 /// ```compile_fail,E0369
-/// # use pleasant::Pipeline;
-/// let _ = Pipeline::<bool>::new().map(|flag| flag + flag);
+/// # use pleasant::Stream;
+/// fn check(a: Stream<'_, bool>) {
+///     let _ = a.map(|flag| flag + flag);
+/// }
 /// ```
 ///
 /// floating-point expressions do not support bitwise operations
 ///
 /// ```compile_fail,E0369
-/// # use pleasant::Pipeline;
-/// let _ = Pipeline::<f32>::new().map(|x| x & x);
+/// # use pleasant::Stream;
+/// fn check(a: Stream<'_, f32>) {
+///     let _ = a.map(|x| x & x);
+/// }
 /// ```
 ///
 /// only supported GPU types can be used as inputs
 ///
 /// ```compile_fail,E0277
-/// # use pleasant::Pipeline;
-/// let _ = Pipeline::<u64>::new();
+/// # use pleasant::Stream;
+/// fn check(a: Stream<'_, u64>) {
+///     let _ = a;
+/// }
 /// ```
 ///
 /// shift counts must be unsigned
 ///
 /// ```compile_fail,E0277
-/// # use pleasant::Pipeline;
-/// let _ = Pipeline::<i32>::new().map(|x| x >> 1i32);
+/// # use pleasant::Stream;
+/// fn check(a: Stream<'_, i32>) {
+///     let _ = a.map(|x| x >> 1i32);
+/// }
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Expr<'a, T: GpuType> {
@@ -119,8 +135,10 @@ impl<'a, T: GpuType> Expr<'a, T> {
 /// unsigned expressions cannot be negated
 ///
 /// ```compile_fail,E0600
-/// # use pleasant::Pipeline;
-/// let _ = Pipeline::<u32>::new().map(|x| -x);
+/// # use pleasant::Stream;
+/// fn check(a: Stream<'_, u32>) {
+///     let _ = a.map(|x| -x);
+/// }
 /// ```
 impl<'a, T: Signed> std::ops::Neg for Expr<'a, T> {
     type Output = Self;
@@ -155,8 +173,10 @@ impl<'a> std::ops::Not for Expr<'a, bool> {
 /// bit counts preserve the input type, including signedness, as in WGSL
 ///
 /// ```compile_fail,E0599
-/// # use pleasant::Pipeline;
-/// let _ = Pipeline::<f32>::new().map(|x| x.count_ones());
+/// # use pleasant::Stream;
+/// fn check(a: Stream<'_, f32>) {
+///     let _ = a.map(|x| x.count_ones());
+/// }
 /// ```
 impl<'a, T: Integer> Expr<'a, T> {
     pub fn count_ones(self) -> Self {
@@ -200,8 +220,10 @@ impl<'a, T: Numeric> Expr<'a, T> {
     /// returns the smaller of two values of the same numeric type
     ///
     /// ```compile_fail,E0277
-    /// # use pleasant::Pipeline;
-    /// let _ = Pipeline::<f32>::new().map(|x| x.min(1u32));
+    /// # use pleasant::Stream;
+    /// fn check(a: Stream<'_, f32>) {
+    ///     let _ = a.map(|x| x.min(1u32));
+    /// }
     /// ```
     pub fn min(self, rhs: impl IntoExpr<'a, T>) -> Self {
         self.binary(BinOp::Min, rhs)

@@ -1,6 +1,6 @@
 use super::{Transform, emit_literal, emit_type, storage};
 use crate::{
-    StorageType, compiled::Kernel, input::InputSignature, layout::KernelLayout,
+    StorageType, compiled::Kernel, input::InputBinding, layout::KernelLayout,
     monoid::SymbolicMonoid, prefix_scan::PrefixScanKind,
 };
 
@@ -11,7 +11,8 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
     kind: PrefixScanKind,
     transform: Option<Transform>,
 ) -> Kernel {
-    let inputs = transform.as_ref().map_or(O::INPUTS, |f| f.inputs);
+    let element = [InputBinding::Element(O::TYPE)];
+    let inputs = transform.as_ref().map_or(element.as_slice(), |f| &f.inputs);
     let layout = KernelLayout::new(inputs, &[O::TYPE, O::TYPE]);
     let bindings = storage::bindings(&layout, "input", &["output", "totals"]);
     let count = storage::count(&layout, "input");
@@ -168,7 +169,7 @@ fn main(
 }
 
 pub(crate) fn emit_propagate<T: StorageType>(monoid: &SymbolicMonoid<T>) -> Kernel {
-    let layout = KernelLayout::new(T::INPUTS, &[T::TYPE]);
+    let layout = KernelLayout::new(&[InputBinding::Element(T::TYPE)], &[T::TYPE]);
     let bindings = storage::bindings(&layout, "offsets", &["output"]);
     let count = storage::count(&layout, "output");
 
@@ -226,7 +227,7 @@ fn main(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Pipeline, Sum, types::Type};
+    use crate::{Expression, Sum, types::Type};
     use insta::assert_snapshot;
     use naga::valid::{Capabilities, ValidationFlags, Validator};
 
@@ -256,9 +257,13 @@ mod tests {
     #[test]
     fn initial_totals_and_propagation() {
         let monoid = SymbolicMonoid::<i32>::new(Sum);
-        let map = Pipeline::<u32>::new().map(|x| x.eq(123).select(1i32, -1i32));
+        let map = Expression::<u32>::new().map(|x| x.eq(123).select(1i32, -1i32));
 
-        let initial = emit_prefix_scan(&monoid, PrefixScanKind::Inclusive, Some(map.transform()));
+        let initial = emit_prefix_scan(
+            &monoid,
+            PrefixScanKind::Inclusive,
+            Some(map.transform(vec![InputBinding::Element(Type::U32)])),
+        );
         let totals = emit_prefix_scan(&monoid, PrefixScanKind::Exclusive, None);
         let propagate = emit_propagate(&monoid);
 
@@ -266,11 +271,11 @@ mod tests {
             validate(kernel);
         }
 
-        assert_eq!(initial.layout.inputs, u32::INPUTS);
+        assert_eq!(initial.layout.inputs, [InputBinding::Element(Type::U32)]);
         assert_eq!(initial.layout.outputs, [Type::I32, Type::I32]);
-        assert_eq!(totals.layout.inputs, i32::INPUTS);
+        assert_eq!(totals.layout.inputs, [InputBinding::Element(Type::I32)]);
         assert_eq!(totals.layout.outputs, initial.layout.outputs);
-        assert_eq!(propagate.layout.inputs, i32::INPUTS);
+        assert_eq!(propagate.layout.inputs, [InputBinding::Element(Type::I32)]);
         assert_eq!(propagate.layout.outputs, [Type::I32]);
 
         assert_snapshot!(initial.source, @"

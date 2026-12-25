@@ -72,13 +72,13 @@ impl Signed for f32 {}
 /// a buffer element that can also be embedded as a shader literal
 ///
 /// ```no_run
-/// use pleasant::{CompiledPipeline, Gpu, Monoid, Pipeline, StorageType};
+/// use pleasant::{Buffer, ComputeGraph, Monoid, StorageType};
 ///
 /// fn compile<T: StorageType>(
-///     gpu: &Gpu,
+///     input: &Buffer<T>,
 ///     monoid: impl Monoid<T>,
-/// ) -> anyhow::Result<CompiledPipeline<T, T>> {
-///     Pipeline::<T>::new().reduce(monoid).compile(gpu)
+/// ) -> anyhow::Result<ComputeGraph<Buffer<T>>> {
+///     input.iter().reduce(monoid).compile()
 /// }
 /// ```
 pub trait StorageType: GpuType + bytemuck::Pod + Into<Lit> {}

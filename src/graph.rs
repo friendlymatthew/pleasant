@@ -1,38 +1,63 @@
-use anyhow::Result;
+use anyhow::{Result, ensure};
+use std::collections::HashMap;
 
-use crate::{Buffer, Gpu, StorageType, buffer::ProducerCache, execution::Commands, source::Source};
+use crate::{
+    Buffer, Expression, Gpu, StorageType,
+    buffer::Allocation,
+    execution::Commands,
+    input::{self, BoundInput, Input},
+    source::{Producer, ProducerId, Source},
+};
 
 /// reusable gpu work with fixed buffer bindings
 #[derive(Debug)]
-pub struct ComputeGraph {
+#[must_use = "run the graph or encode it into a command encoder"]
+pub struct ComputeGraph<O> {
+    outputs: O,
     gpu: Gpu,
     stages: Vec<Commands>,
 }
 
-impl ComputeGraph {
+impl<O: Clone> ComputeGraph<O> {
     /// the number of compute dispatches
     pub fn dispatch_count(&self) -> usize {
         self.stages.iter().map(Commands::dispatch_count).sum()
     }
 
-    /// records all stages into an encoder without submitting
-    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+    /// record the stages and return handles to their output buffers
+    /// submit the encoder before reading the results
+    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) -> O {
         for stage in &self.stages {
             stage.encode(encoder);
         }
+        self.outputs.clone()
     }
 
-    /// submit all stages together
-    pub fn run(&self) -> Result<()> {
+    /// submit all stages and return the output handles without waiting for the gpu
+    ///
+    /// each run writes to the same buffers, so earlier handles see the latest results
+    /// read back before the next run to keep a snapshot
+    pub fn run(&self) -> Result<O> {
         if self.stages.is_empty() {
-            return Ok(());
+            return Ok(self.outputs.clone());
         }
         self.gpu.submit(|encoder| self.encode(encoder))
     }
 }
 
-pub struct ComputeGraphBuilder {
-    cache: ProducerCache,
+/// prepare one stage after its input buffers and destination are known
+pub(crate) trait Operation<T: StorageType> {
+    fn output_len(&self, input_len: usize) -> usize {
+        input_len
+    }
+
+    fn prepare(&self, gpu: &Gpu, inputs: &[BoundInput<'_>], output: &Buffer<T>)
+    -> Result<Commands>;
+}
+
+pub(crate) struct ComputeGraphBuilder {
+    cache: HashMap<ProducerId, Allocation>,
+    destination: Option<wgpu::Buffer>,
     gpu: Gpu,
     stages: Vec<Commands>,
 }
@@ -42,7 +67,8 @@ impl ComputeGraphBuilder {
         Self {
             gpu: gpu.clone(),
             stages: Vec::new(),
-            cache: ProducerCache::default(),
+            cache: HashMap::new(),
+            destination: None,
         }
     }
 
@@ -52,8 +78,9 @@ impl ComputeGraphBuilder {
         }
     }
 
-    pub(crate) fn finish(self) -> ComputeGraph {
+    pub(crate) fn finish<O>(self, outputs: O) -> ComputeGraph<O> {
         ComputeGraph {
+            outputs,
             gpu: self.gpu,
             stages: self.stages,
         }
@@ -63,18 +90,86 @@ impl ComputeGraphBuilder {
         &self.gpu
     }
 
-    pub(crate) fn resolve<T: StorageType>(&mut self, source: &Source<'_, T>) -> Result<Buffer<T>> {
+    pub(crate) fn output<T: StorageType>(
+        &mut self,
+        inputs: &[Input<'_>],
+        expression: &Expression<T>,
+        destination: Option<&Buffer<T>>,
+    ) -> Result<Buffer<T>> {
+        // check the final destination against inputs of every upstream stage
+        self.destination = destination.map(|buffer| buffer.raw().clone());
+        // a terminal producer already writes the requested result
+        if expression.is_identity()
+            && let [input] = inputs
+            && let Source::Deferred(producer) = input.source()
+        {
+            return self
+                .resolve_producer(producer, destination.map(|buffer| &buffer.allocation))?
+                .typed();
+        }
+        self.record(inputs, expression, destination)
+    }
+
+    fn resolve(&mut self, source: &Source<'_>) -> Result<Allocation> {
         match source {
             Source::Buffer(buffer) => Ok((*buffer).clone()),
-            Source::Deferred { id, producer } => {
-                if let Some(output) = self.cache.get(*id) {
-                    return Ok(output);
-                }
-                // dependencies may recursively populate the same cache
-                let output = producer.prepare(self)?;
-                self.cache.insert(*id, &output);
-                Ok(output)
-            }
+            Source::Deferred(producer) => self.resolve_producer(producer, None),
         }
+    }
+
+    fn resolve_producer(
+        &mut self,
+        producer: &Producer<'_>,
+        destination: Option<&Allocation>,
+    ) -> Result<Allocation> {
+        // a caller-owned destination belongs only to the terminal output
+        if destination.is_some() {
+            return producer.prepare(self, destination);
+        }
+        let id = producer.id();
+        if let Some(output) = self.cache.get(&id) {
+            return Ok(output.clone());
+        }
+        let output = producer.prepare(self, None)?;
+        self.cache.insert(id, output.clone());
+        Ok(output)
+    }
+
+    pub(crate) fn record<T: StorageType>(
+        &mut self,
+        inputs: &[Input<'_>],
+        operation: &impl Operation<T>,
+        destination: Option<&Buffer<T>>,
+    ) -> Result<Buffer<T>> {
+        let resolved = inputs
+            .iter()
+            .map(|input| Ok((self.resolve(input.source())?, input.binding())))
+            .collect::<Result<Vec<_>>>()?;
+        let inputs = input::bind(&self.gpu, &resolved)?;
+        ensure!(
+            inputs
+                .iter()
+                .all(|input| Some(input.raw) != self.destination.as_ref()),
+            "a stream requires distinct input and output buffers"
+        );
+        let expected = operation.output_len(inputs[0].len);
+        let output = if let Some(output) = destination {
+            ensure!(
+                output.belongs_to(&self.gpu),
+                "buffer and stream belong to different GPU devices"
+            );
+            ensure!(
+                output.len() == expected,
+                "expected {expected} output elements, received {}",
+                output.len()
+            );
+            output.clone()
+        } else {
+            self.gpu.allocate(expected)?
+        };
+        if !output.is_empty() {
+            self.push(operation.prepare(&self.gpu, &inputs, &output)?);
+        }
+        Ok(output)
     }
 }

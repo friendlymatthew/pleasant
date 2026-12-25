@@ -1,6 +1,9 @@
 use crate::{
-    CompiledPipeline, Gpu, InputShape, Monoid, Pipeline, StorageType,
-    compiled::{CompiledOperation, Kernel, checked_element_count},
+    Buffer, Expression, Gpu, Monoid, StorageType,
+    compiled::{Kernel, checked_element_count},
+    execution::Commands,
+    graph::Operation,
+    input::{BoundInput, InputBinding},
     monoid::SymbolicMonoid,
     wgsl,
 };
@@ -37,105 +40,124 @@ impl Default for ReduceConfig {
     }
 }
 
-/// a symbolic transformation followed by a reduction of its output values
-pub struct Reduction<I: InputShape, O: StorageType> {
-    pipeline: Pipeline<I, O>,
+pub(crate) struct Reduction<O: StorageType> {
+    expression: Expression<O>,
     monoid: SymbolicMonoid<O>,
 }
 
-impl<I: InputShape, O: StorageType> Pipeline<I, O> {
-    /// describes a reduction without compiling or submitting GPU work
-    ///
-    /// ```
-    /// use pleasant::{Pipeline, Sum};
-    ///
-    /// let reduction = Pipeline::<u32>::new().map(|x| x * 2).reduce(Sum);
-    ///
-    /// assert_eq!(reduction.identity(), 0);
-    /// assert!(reduction.transform_wgsl().contains("arg0 * 2u"));
-    /// assert!(reduction.combine_wgsl().contains("arg0 + arg1"));
-    /// ```
-    ///
-    /// the monoid must support the mapped output type
-    ///
-    /// ```compile_fail
-    /// use pleasant::{BitOr, Pipeline};
-    ///
-    /// let _ = Pipeline::<f32>::new().reduce(BitOr);
-    /// ```
-    pub fn reduce(&self, monoid: impl Monoid<O>) -> Reduction<I, O> {
+impl<O: StorageType> Expression<O> {
+    pub fn reduce(&self, monoid: impl Monoid<O>) -> Reduction<O> {
         Reduction {
-            pipeline: self.clone(),
+            expression: self.clone(),
             monoid: SymbolicMonoid::new(monoid),
         }
     }
 }
 
-impl<I: InputShape, O: StorageType> Reduction<I, O> {
+impl<O: StorageType> Reduction<O> {
     pub fn identity(&self) -> O {
         self.monoid.identity
     }
 
-    pub fn transform_wgsl(&self) -> String {
-        self.pipeline.function_wgsl()
+    #[cfg(test)]
+    pub fn transform_wgsl(&self, inputs: Vec<InputBinding>) -> String {
+        self.expression.function_wgsl(inputs)
     }
 
+    #[cfg(test)]
     pub fn combine_wgsl(&self) -> String {
         self.monoid.combine_wgsl()
     }
 
-    pub(crate) fn initial_kernel(&self, config: ReduceConfig) -> Kernel {
-        wgsl::emit_reduce(&self.monoid, Some(self.pipeline.transform()), config)
+    pub(crate) fn initial_kernel(&self, config: ReduceConfig, inputs: Vec<InputBinding>) -> Kernel {
+        wgsl::emit_reduce(
+            &self.monoid,
+            Some(self.expression.transform(inputs)),
+            config,
+        )
     }
 
     pub(crate) fn partial_kernel(&self, config: ReduceConfig) -> Kernel {
         wgsl::emit_reduce(&self.monoid, None, config)
     }
 
-    pub fn compile(&self, gpu: &Gpu) -> Result<CompiledPipeline<I, O>> {
-        let config = ReduceConfig::default();
-
-        self.compile_with_configs(gpu, config, config)
-    }
-
-    pub(crate) fn compile_with_configs(
+    pub(crate) fn prepare_with_configs(
         &self,
         gpu: &Gpu,
+        input: &[BoundInput<'_>],
+        output: &Buffer<O>,
         initial: ReduceConfig,
         partial: ReduceConfig,
-    ) -> Result<CompiledPipeline<I, O>> {
-        let initial = self.initial_kernel(initial);
-        let partial = self.partial_kernel(partial);
+    ) -> Result<Commands> {
+        if input[0].len == 0 {
+            return Commands::copy_identity(gpu, self.identity(), output);
+        }
+        let initial = self
+            .initial_kernel(initial, BoundInput::signature(input))
+            .compile(gpu, "pleasant initial reduction")?;
+        let partial = self
+            .partial_kernel(partial)
+            .compile(gpu, "pleasant partial reduction")?;
+        let mut dispatches = Vec::new();
+        let mut previous: Option<Buffer<O>> = None;
 
-        let operation = CompiledOperation::Reduce {
-            initial: initial.compile(gpu, "pleasant initial reduction")?,
-            partial: partial.compile(gpu, "pleasant partial reduction")?,
-            identity: self.identity(),
-        };
+        loop {
+            let binding;
+            let (pass, inputs) = match &previous {
+                None => (&initial, input),
+                Some(buffer) => {
+                    binding = [BoundInput::new(buffer)];
+                    (&partial, binding.as_slice())
+                }
+            };
 
-        Ok(CompiledPipeline::new(gpu, operation))
+            let summaries = pass.summary_count(inputs[0].len);
+
+            if summaries == 1 {
+                dispatches.push(pass.prepare_dispatch(gpu, inputs, output)?);
+                return Ok(Commands::Compute(dispatches));
+            }
+
+            let next = gpu.allocate::<O>(summaries)?;
+            dispatches.push(pass.prepare_dispatch(gpu, inputs, &next)?);
+            previous = Some(next);
+        }
     }
 
-    pub fn initial_wgsl(&self) -> String {
-        self.initial_kernel(ReduceConfig::default()).source
+    #[cfg(test)]
+    pub fn initial_wgsl(&self, inputs: Vec<InputBinding>) -> String {
+        self.initial_kernel(ReduceConfig::default(), inputs).source
     }
 
+    #[cfg(test)]
     pub fn partial_wgsl(&self) -> String {
         self.partial_kernel(ReduceConfig::default()).source
+    }
+}
+
+impl<O: StorageType> Operation<O> for Reduction<O> {
+    fn output_len(&self, _: usize) -> usize {
+        1
+    }
+
+    fn prepare(&self, gpu: &Gpu, input: &[BoundInput<'_>], output: &Buffer<O>) -> Result<Commands> {
+        let config = ReduceConfig::default();
+        self.prepare_with_configs(gpu, input, output, config, config)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::Type;
     use crate::{Expr, Max, Product, Sum};
     use insta::assert_snapshot;
     use naga::valid::{Capabilities, ValidationFlags, Validator};
 
-    fn validated_functions<I: InputShape, O: StorageType>(reduction: &Reduction<I, O>) -> String {
+    fn validated_functions<O: StorageType>(reduction: &Reduction<O>) -> String {
         let source = format!(
             "{}\n{}",
-            reduction.transform_wgsl(),
+            reduction.transform_wgsl(vec![InputBinding::Element(Type::U32)]),
             reduction.combine_wgsl()
         );
 
@@ -155,16 +177,26 @@ mod tests {
         let values = (0..4099u32).map(|i| i % 13).collect::<Vec<_>>();
         let input = gpu.upload(&values)?;
 
-        let reduction = Pipeline::<u32>::new()
+        let reduction = Expression::<u32>::new()
             .enumerate()
             .map(|(i, x)| (i + 1) * x)
             .reduce(Sum);
 
-        assert!(reduction.initial_wgsl().contains("transform(input[i], i)"));
+        assert!(
+            reduction
+                .initial_wgsl(vec![InputBinding::Element(Type::U32)])
+                .contains("transform(input[i], i)")
+        );
         assert!(!reduction.partial_wgsl().contains("transform"));
         assert!(!reduction.combine_wgsl().contains("index"));
 
-        let result = reduction.compile(&gpu)?.run(&input)?.readback()?;
+        let result = input
+            .iter()
+            .enumerate()
+            .map(|(i, x)| (i + 1) * x)
+            .reduce(Sum)
+            .run()?
+            .readback()?;
         let expected = values
             .iter()
             .enumerate()
@@ -178,7 +210,7 @@ mod tests {
 
     #[test]
     fn mapped_sum_keeps_independent_graphs() {
-        let reduction = Pipeline::<u32>::new()
+        let reduction = Expression::<u32>::new()
             .map(|x| x + 1)
             .map(|x| x * 2)
             .reduce(Sum);
@@ -201,15 +233,21 @@ mod tests {
 
     #[test]
     fn reductions_share_the_transform_and_keep_their_own_monoids() {
-        let pipeline = Pipeline::<u32>::new().map(|x| x.eq(0).select(-1.0f32, 1.0f32));
-        let transform = pipeline.function_wgsl();
+        let pipeline = Expression::<u32>::new().map(|x| x.eq(0).select(-1.0f32, 1.0f32));
+        let transform = pipeline.function_wgsl(vec![InputBinding::Element(Type::U32)]);
 
         let product = pipeline.reduce(Product);
         let maximum = pipeline.reduce(Max);
         drop(pipeline);
 
-        assert_eq!(product.transform_wgsl(), transform);
-        assert_eq!(maximum.transform_wgsl(), transform);
+        assert_eq!(
+            product.transform_wgsl(vec![InputBinding::Element(Type::U32)]),
+            transform
+        );
+        assert_eq!(
+            maximum.transform_wgsl(vec![InputBinding::Element(Type::U32)]),
+            transform
+        );
 
         assert_eq!(product.identity(), 1.0);
         assert!(validated_functions(&product).contains("arg0 * arg1"));
@@ -232,7 +270,7 @@ mod tests {
             }
         }
 
-        let reduction = Pipeline::<u32>::new().reduce(FirstNonzero);
+        let reduction = Expression::<u32>::new().reduce(FirstNonzero);
 
         assert_eq!(reduction.identity(), 0);
 
@@ -256,10 +294,15 @@ mod tests {
             .map(|i| (i % 7) as u16 * 10000)
             .collect::<Vec<_>>();
         let input = gpu.upload(&values)?;
-        let reduction = Pipeline::<u16>::new().reduce(Sum).compile(&gpu)?;
-        assert!(reduction.wgsl().all(|s| !s.contains("atomic")));
+        let reduction = Expression::<u16>::new().reduce(Sum);
+        assert!(
+            !reduction
+                .initial_wgsl(vec![InputBinding::Element(Type::U16)])
+                .contains("atomic")
+        );
+        assert!(!reduction.partial_wgsl().contains("atomic"));
         let sum = values.into_iter().fold(0u16, u16::wrapping_add);
-        assert_eq!(reduction.run(&input)?.readback()?, [sum]);
+        assert_eq!(input.iter().reduce(Sum).run()?.readback()?, [sum]);
         Ok(())
     }
 
@@ -270,10 +313,15 @@ mod tests {
             .map(|i| ((i * 37 + i / 29) % 251) as u8)
             .collect::<Vec<_>>();
         let input = gpu.upload(&values)?;
-        let reduction = Pipeline::<u8>::new().reduce(Sum).compile(&gpu)?;
-        assert!(reduction.wgsl().all(|s| !s.contains("atomic")));
+        let reduction = Expression::<u8>::new().reduce(Sum);
+        assert!(
+            !reduction
+                .initial_wgsl(vec![InputBinding::Element(Type::U8)])
+                .contains("atomic")
+        );
+        assert!(!reduction.partial_wgsl().contains("atomic"));
         let sum = values.into_iter().fold(0u8, u8::wrapping_add);
-        assert_eq!(reduction.run(&input)?.readback()?, [sum]);
+        assert_eq!(input.iter().reduce(Sum).run()?.readback()?, [sum]);
         Ok(())
     }
 }

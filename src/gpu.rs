@@ -50,15 +50,16 @@ impl Gpu {
         Buffer::allocate(self, len)
     }
 
-    pub fn submit(&self, record: impl FnOnce(&mut wgpu::CommandEncoder)) -> Result<()> {
+    /// submit the recorded commands and return the value produced by the callback
+    pub fn submit<R>(&self, record: impl FnOnce(&mut wgpu::CommandEncoder) -> R) -> Result<R> {
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        record(&mut encoder);
+        let result = record(&mut encoder);
 
         self.queue
             .submit([encoder.finish()])
             .context("queue submission failed")?;
 
-        Ok(())
+        Ok(result)
     }
 
     pub fn wait(&self) -> Result<()> {

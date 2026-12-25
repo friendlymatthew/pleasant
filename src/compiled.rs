@@ -433,7 +433,7 @@ impl<I: InputShape, O: StorageType> CompiledPipeline<I, O> {
 mod tests {
     use super::*;
     use crate::input::InputSignature;
-    use crate::reduction::{ReduceConfig, ReducePass};
+    use crate::reduction::ReduceConfig;
     use crate::{BitAnd, BitOr, BitXor, Expr, Max, Min, Monoid, Pipeline, Product, Sum};
 
     #[test]
@@ -454,9 +454,7 @@ mod tests {
             workgroup_size: 32,
             items_per_thread: 2,
         };
-        let kernel = Pipeline::<u8>::new()
-            .reduce(Sum)
-            .kernel(ReducePass::Initial, config);
+        let kernel = Pipeline::<u8>::new().reduce(Sum).initial_kernel(config);
 
         assert_eq!(kernel.elements_per_workgroup(), 256);
         assert_eq!(kernel.elements_per_block(), 64);

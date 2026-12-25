@@ -2,12 +2,12 @@ use std::fmt::Write;
 
 use super::{Transform, emit_literal, emit_type, storage};
 use crate::{
-    InputShape, Reduction, StorageType, compiled::Kernel, input::InputSignature,
-    layout::KernelLayout, reduction::ReduceConfig,
+    StorageType, compiled::Kernel, input::InputSignature, layout::KernelLayout,
+    monoid::SymbolicMonoid, reduction::ReduceConfig,
 };
 
-pub(crate) fn emit_reduce<I: InputShape, O: StorageType>(
-    reduction: &Reduction<I, O>,
+pub(crate) fn emit_reduce<O: StorageType>(
+    monoid: &SymbolicMonoid<O>,
     transform: Option<Transform>,
     config: ReduceConfig,
 ) -> Kernel {
@@ -29,8 +29,8 @@ pub(crate) fn emit_reduce<I: InputShape, O: StorageType>(
     let (transform, value) = Transform::load(transform, &layout);
 
     let output = emit_type(O::TYPE);
-    let identity = emit_literal(reduction.identity().into());
-    let combine = reduction.combine_wgsl();
+    let identity = emit_literal(monoid.identity.into());
+    let combine = monoid.combine_wgsl();
 
     let mut source = format!(
         r#"{bindings}
@@ -122,7 +122,6 @@ fn emit_tree(source: &mut String, workgroup_size: u32, ty: crate::types::Type) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reduction::ReducePass;
     use crate::{Expr, Max, Min, Monoid, Pipeline, Sum, types::Type};
     use insta::assert_snapshot;
     use naga::valid::{Capabilities, ValidationFlags, Validator};
@@ -153,8 +152,8 @@ mod tests {
             workgroup_size: 4,
             items_per_thread: 2,
         };
-        let initial = reduction.kernel(ReducePass::Initial, config);
-        let partial = reduction.kernel(ReducePass::Partial, config);
+        let initial = reduction.initial_kernel(config);
+        let partial = reduction.partial_kernel(config);
 
         assert_eq!(initial.layout.inputs, u32::INPUTS);
         assert_eq!(initial.layout.outputs, [Type::F32]);
@@ -296,7 +295,7 @@ mod tests {
             items_per_thread: 1,
         };
 
-        let kernel = reduction.kernel(ReducePass::Initial, config);
+        let kernel = reduction.initial_kernel(config);
 
         validate(&kernel.source, config.workgroup_size);
         assert_snapshot!(kernel.source, @"
@@ -384,7 +383,7 @@ mod tests {
             Pipeline::<f32>::new().reduce(Min),
             Pipeline::<f32>::new().reduce(Max),
         ] {
-            let kernel = reduction.kernel(ReducePass::Partial, config);
+            let kernel = reduction.partial_kernel(config);
 
             validate(&kernel.source, 2);
 
@@ -401,9 +400,7 @@ mod tests {
             items_per_thread: 1,
         };
 
-        Pipeline::<u32>::new()
-            .reduce(Sum)
-            .kernel(ReducePass::Initial, config);
+        Pipeline::<u32>::new().reduce(Sum).initial_kernel(config);
     }
 
     #[test]
@@ -414,8 +411,6 @@ mod tests {
             ..Default::default()
         };
 
-        Pipeline::<u32>::new()
-            .reduce(Sum)
-            .kernel(ReducePass::Initial, config);
+        Pipeline::<u32>::new().reduce(Sum).initial_kernel(config);
     }
 }

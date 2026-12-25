@@ -37,15 +37,9 @@ impl Default for ReduceConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum ReducePass {
-    Initial,
-    Partial,
-}
-
 /// a symbolic transformation followed by a reduction of its output values
 pub struct Reduction<I: InputShape, O: StorageType> {
-    pub(crate) pipeline: Pipeline<I, O>,
+    pipeline: Pipeline<I, O>,
     monoid: SymbolicMonoid<O>,
 }
 
@@ -90,13 +84,12 @@ impl<I: InputShape, O: StorageType> Reduction<I, O> {
         self.monoid.combine_wgsl()
     }
 
-    pub(crate) fn kernel(&self, pass: ReducePass, config: ReduceConfig) -> Kernel {
-        let transform = match pass {
-            ReducePass::Initial => Some(self.pipeline.transform()),
-            ReducePass::Partial => None,
-        };
+    pub(crate) fn initial_kernel(&self, config: ReduceConfig) -> Kernel {
+        wgsl::emit_reduce(&self.monoid, Some(self.pipeline.transform()), config)
+    }
 
-        wgsl::emit_reduce(self, transform, config)
+    pub(crate) fn partial_kernel(&self, config: ReduceConfig) -> Kernel {
+        wgsl::emit_reduce(&self.monoid, None, config)
     }
 
     pub fn compile(&self, gpu: &Gpu) -> Result<CompiledPipeline<I, O>> {
@@ -111,8 +104,8 @@ impl<I: InputShape, O: StorageType> Reduction<I, O> {
         initial: ReduceConfig,
         partial: ReduceConfig,
     ) -> Result<CompiledPipeline<I, O>> {
-        let initial = self.kernel(ReducePass::Initial, initial);
-        let partial = self.kernel(ReducePass::Partial, partial);
+        let initial = self.initial_kernel(initial);
+        let partial = self.partial_kernel(partial);
 
         let operation = CompiledOperation::Reduce {
             initial: initial.compile(gpu, "pleasant initial reduction")?,
@@ -124,13 +117,11 @@ impl<I: InputShape, O: StorageType> Reduction<I, O> {
     }
 
     pub fn initial_wgsl(&self) -> String {
-        self.kernel(ReducePass::Initial, ReduceConfig::default())
-            .source
+        self.initial_kernel(ReduceConfig::default()).source
     }
 
     pub fn partial_wgsl(&self) -> String {
-        self.kernel(ReducePass::Partial, ReduceConfig::default())
-            .source
+        self.partial_kernel(ReduceConfig::default()).source
     }
 }
 

@@ -1,10 +1,11 @@
 use anyhow::Result;
 
 use crate::{
-    CompiledPipeline, Expr, Gpu, InputShape, Monoid, Pipeline, Reduction, StorageType,
+    CompiledPipeline, Expr, Gpu, InputShape, Monoid, Pipeline, StorageType,
     compiled::CompiledOperation,
     ir::{Graph, NodeId},
-    reduction::{ReduceConfig, ReducePass},
+    monoid::SymbolicMonoid,
+    reduction::ReduceConfig,
     wgsl,
 };
 
@@ -14,7 +15,8 @@ pub(crate) const LEVELS: usize = u32::BITS.div_ceil(WIDTH.ilog2()) as usize;
 
 /// a search over the mapped values of a pipeline
 pub struct FindPrevious<I: InputShape, O: StorageType> {
-    reduction: Reduction<I, O>,
+    pipeline: Pipeline<I, O>,
+    monoid: SymbolicMonoid<O>,
     predicate: SymbolicPredicate,
 }
 
@@ -80,7 +82,8 @@ impl<I: InputShape, O: StorageType> Pipeline<I, O> {
         predicate: impl for<'a> FnOnce(Expr<'a, O>, Expr<'a, O>) -> Expr<'a, bool>,
     ) -> FindPrevious<I, O> {
         FindPrevious {
-            reduction: self.reduce(monoid),
+            pipeline: self.clone(),
+            monoid: SymbolicMonoid::new(monoid),
             predicate: SymbolicPredicate::new(predicate),
         }
     }
@@ -92,18 +95,17 @@ impl<I: InputShape, O: StorageType> FindPrevious<I, O> {
     }
 
     pub fn compile(&self, gpu: &Gpu) -> Result<CompiledPipeline<I, u32>> {
-        let pipeline = &self.reduction.pipeline;
+        let pipeline = &self.pipeline;
         let transform = (!pipeline.is_identity())
             .then(|| pipeline.kernel().compile(gpu, "pleasant search transform"))
             .transpose()?;
 
-        let summarize = self.reduction.kernel(
-            ReducePass::Partial,
-            ReduceConfig {
-                workgroup_size: WIDTH,
-                items_per_thread: 1,
-            },
-        );
+        let config = ReduceConfig {
+            workgroup_size: WIDTH,
+            items_per_thread: 1,
+        };
+
+        let summarize = wgsl::emit_reduce(&self.monoid, None, config);
         let search = wgsl::emit_find_previous::<O>(&self.predicate_wgsl());
 
         let operation = CompiledOperation::FindPrevious {

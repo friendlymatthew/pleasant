@@ -23,15 +23,15 @@ pub(crate) struct PrefixScan<O: StorageType> {
 }
 
 impl<O: StorageType> Expression<O> {
-    pub fn inclusive_prefix_scan(&self, monoid: impl Monoid<O>) -> PrefixScan<O> {
+    pub fn inclusive_prefix_scan(&self, monoid: impl Monoid<Element = O>) -> PrefixScan<O> {
         self.prefix_scan(monoid, PrefixScanKind::Inclusive)
     }
 
-    pub fn exclusive_prefix_scan(&self, monoid: impl Monoid<O>) -> PrefixScan<O> {
+    pub fn exclusive_prefix_scan(&self, monoid: impl Monoid<Element = O>) -> PrefixScan<O> {
         self.prefix_scan(monoid, PrefixScanKind::Exclusive)
     }
 
-    fn prefix_scan(&self, monoid: impl Monoid<O>, kind: PrefixScanKind) -> PrefixScan<O> {
+    fn prefix_scan(&self, monoid: impl Monoid<Element = O>, kind: PrefixScanKind) -> PrefixScan<O> {
         PrefixScan {
             expression: self.clone(),
             monoid: SymbolicMonoid::new(monoid),
@@ -132,7 +132,7 @@ fn scan_level<O: StorageType>(
 mod tests {
     use super::*;
     use crate::types::Type;
-    use crate::{Expr, Product, Sum};
+    use crate::{Expr, monoid};
 
     #[test]
     fn enumerate_tracks_original_positions_across_scan_levels() -> Result<()> {
@@ -141,8 +141,8 @@ mod tests {
         let positions = Expression::<i32>::new().enumerate().map(|(i, _)| i);
 
         for (scan, inclusive) in [
-            (positions.inclusive_prefix_scan(Sum), true),
-            (positions.exclusive_prefix_scan(Sum), false),
+            (positions.inclusive_prefix_scan(monoid::SumU32), true),
+            (positions.exclusive_prefix_scan(monoid::SumU32), false),
         ] {
             let mut sources = scan
                 .kernels(vec![InputBinding::Element(Type::I32)])
@@ -154,9 +154,9 @@ mod tests {
 
             let positions = input.iter().enumerate().map(|(i, _)| i);
             let output = if inclusive {
-                positions.inclusive_prefix_scan(Sum)
+                positions.inclusive_prefix_scan(monoid::SumU32)
             } else {
-                positions.exclusive_prefix_scan(Sum)
+                positions.exclusive_prefix_scan(monoid::SumU32)
             }
             .run()?
             .readback()?;
@@ -178,8 +178,8 @@ mod tests {
     #[test]
     fn symbolic_scans_reuse_the_map() {
         let map = Expression::<u32>::new().map(|x| x + 1);
-        let inclusive = map.inclusive_prefix_scan(Sum);
-        let exclusive = map.exclusive_prefix_scan(Product);
+        let inclusive = map.inclusive_prefix_scan(monoid::SumU32);
+        let exclusive = map.exclusive_prefix_scan(monoid::ProductU32);
 
         assert_eq!(
             inclusive.transform_wgsl(vec![InputBinding::Element(Type::U32)]),
@@ -215,8 +215,8 @@ mod tests {
             let output = gpu.allocate(len)?;
 
             let pipeline = input.iter().map(|x| x + 1).map(|x| x * 2);
-            let inclusive = pipeline.inclusive_prefix_scan(Sum);
-            let exclusive = pipeline.exclusive_prefix_scan(Sum);
+            let inclusive = pipeline.inclusive_prefix_scan(monoid::SumU32);
+            let exclusive = pipeline.exclusive_prefix_scan(monoid::SumU32);
             for (compiled, include) in [(&inclusive, true), (&exclusive, false)] {
                 let plan = compiled.compile_into(&output)?;
 
@@ -252,7 +252,7 @@ mod tests {
             .map(|x| (x.eq(123), x.eq(125)))
             .map(|(open, close)| open.select(1i32, close.select(-1i32, 0i32)));
         let sources = pipeline
-            .inclusive_prefix_scan(Sum)
+            .inclusive_prefix_scan(monoid::SumI32)
             .kernels(vec![InputBinding::Element(Type::U32)])
             .map(|kernel| kernel.source);
 
@@ -270,7 +270,7 @@ mod tests {
             .iter()
             .map(|x| (x.eq(123), x.eq(125)))
             .map(|(open, close)| open.select(1i32, close.select(-1i32, 0i32)))
-            .inclusive_prefix_scan(Sum)
+            .inclusive_prefix_scan(monoid::SumI32)
             .run()?;
 
         assert_eq!(output.readback()?, [1i32, 2, 1, 1, 0].repeat(200));
@@ -282,7 +282,9 @@ mod tests {
     // compose the earlier function first. Reversing operands changes b
     struct Compose;
 
-    impl Monoid<u32> for Compose {
+    impl Monoid for Compose {
+        type Element = u32;
+
         fn identity(&self) -> u32 {
             1 << 8
         }
@@ -330,9 +332,9 @@ mod tests {
 
         let scan = input
             .iter()
-            .exclusive_prefix_scan(Sum)
+            .exclusive_prefix_scan(monoid::SumU32)
             .compile_into(&output)?;
-        let sum = output.iter().reduce(Sum).compile_into(&result)?;
+        let sum = output.iter().reduce(monoid::SumU32).compile_into(&result)?;
 
         scan.run()?;
 
@@ -359,7 +361,7 @@ mod tests {
 
         let input = gpu.upload(&values)?;
         let output = gpu.allocate(values.len())?;
-        let compiled = input.iter().exclusive_prefix_scan(Product);
+        let compiled = input.iter().exclusive_prefix_scan(monoid::ProductF32);
         compiled.compile_into(&output)?.run()?;
 
         let actual = output.readback()?;
@@ -390,7 +392,10 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let p = input.iter();
-        assert_eq!(p.inclusive_prefix_scan(Sum).run()?.readback()?, expected);
+        assert_eq!(
+            p.inclusive_prefix_scan(monoid::SumU16).run()?.readback()?,
+            expected
+        );
         Ok(())
     }
 
@@ -401,13 +406,17 @@ mod tests {
             .map(|i| ((i * 37 + i / 29) % 251) as u8)
             .collect::<Vec<_>>();
         let input = gpu.upload(&values)?;
-        let scan = Expression::<u8>::new().exclusive_prefix_scan(Sum);
+        let scan = Expression::<u8>::new().exclusive_prefix_scan(monoid::SumU8);
         assert!(
             scan.kernels(vec![InputBinding::Element(Type::U8)])
                 .iter()
                 .all(|k| !k.source.contains("atomic"))
         );
-        let prefixes = input.iter().exclusive_prefix_scan(Sum).run()?.readback()?;
+        let prefixes = input
+            .iter()
+            .exclusive_prefix_scan(monoid::SumU8)
+            .run()?
+            .readback()?;
         let mut sum = 0u8;
         for (i, &x) in values.iter().enumerate() {
             assert_eq!(prefixes[i], sum, "at {i}");

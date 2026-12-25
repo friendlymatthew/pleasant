@@ -80,7 +80,7 @@ impl<T: StorageType> IntoShape for BufferExpr<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Expression, Gpu, Min, Stream, Sum};
+    use crate::{Expression, Gpu, Stream, monoid};
     use anyhow::Result;
 
     #[test]
@@ -223,9 +223,9 @@ mod tests {
             .with_buffer(&table)
             .map(|(i, table)| table.get(i).unwrap_or(0));
 
-        let scan = lookup.exclusive_prefix_scan(Sum);
-        let reduce = lookup.reduce(Sum);
-        let search = lookup.find_previous(Min, |a, b| a.lt(b));
+        let scan = lookup.exclusive_prefix_scan(monoid::SumI32);
+        let reduce = lookup.reduce(monoid::SumI32);
+        let search = lookup.find_previous(monoid::MinI32, |a, b| a.lt(b));
 
         let mut sum = 0;
         let prefixes = (0..indices.len())
@@ -265,12 +265,12 @@ mod tests {
 
         let scan = starts
             .iter()
-            .exclusive_prefix_scan(Sum)
+            .exclusive_prefix_scan(monoid::SumU32)
             .compile_into(&ranks)?;
 
         let search = depths
             .iter()
-            .find_previous(Min, |a, b| a.lt(b))
+            .find_previous(monoid::MinI32, |a, b| a.lt(b))
             .compile_into(&parents)?;
 
         let gather = parents

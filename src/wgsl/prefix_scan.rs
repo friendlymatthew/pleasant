@@ -227,7 +227,7 @@ fn main(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Expression, Sum, types::Type};
+    use crate::{Expression, monoid, types::Type};
     use insta::assert_snapshot;
     use naga::valid::{Capabilities, ValidationFlags, Validator};
 
@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn initial_totals_and_propagation() {
-        let monoid = SymbolicMonoid::<i32>::new(Sum);
+        let monoid = SymbolicMonoid::<i32>::new(monoid::SumI32);
         let map = Expression::<u32>::new().map(|x| x.eq(123).select(1i32, -1i32));
 
         let initial = emit_prefix_scan(

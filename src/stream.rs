@@ -12,7 +12,7 @@ use std::rc::Rc;
 /// an extension trait can work with any input shape that yields the same element type
 ///
 /// ```
-/// use pleasant::{Gpu, Stream, Sum};
+/// use pleasant::{Gpu, Stream, monoid::SumF32};
 ///
 /// trait EnergyExt<'a> {
 ///     fn running_energy(&self) -> Stream<'a, f32>;
@@ -20,7 +20,7 @@ use std::rc::Rc;
 ///
 /// impl<'a> EnergyExt<'a> for Stream<'a, f32> {
 ///     fn running_energy(&self) -> Stream<'a, f32> {
-///         self.map(|x| x * x).inclusive_prefix_scan(Sum)
+///         self.map(|x| x * x).inclusive_prefix_scan(SumF32)
 ///     }
 /// }
 ///
@@ -270,11 +270,11 @@ impl<'a, O: StorageType> Stream<'a, O> {
 /// each call prepares an independent graph
 ///
 /// ```
-/// use pleasant::{Compile, Gpu, Sum};
+/// use pleasant::{Compile, Gpu, monoid::SumU32};
 /// # fn main() -> anyhow::Result<()> {
 /// let gpu = Gpu::new()?;
 /// let input = gpu.upload(&[1u32, 2, 3])?;
-/// let sums = input.iter().inclusive_prefix_scan(Sum);
+/// let sums = input.iter().inclusive_prefix_scan(SumU32);
 /// let branches = (sums.map(|x| x * 2), sums.map(|x| x + 1));
 /// let graph = branches.compile()?;
 /// let (double, next) = graph.run()?;
@@ -327,14 +327,14 @@ impl<'a, O: StorageType> Stream<'a, O> {
     ///
     /// the predicate receives a previous value or block summary and the current value
     /// it must satisfy `p(combine(a, b), x) == (p(a, x) || p(b, x))`
-    /// for example, use [`crate::Min`] with `|prev, curr| prev.lt(curr)` to find
+    /// for example, use [`crate::monoid::MinU32`] with `|prev, curr| prev.lt(curr)` to find
     /// the nearest smaller value (the predicate law is required for correct results)
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
     /// let gpu = pleasant::Gpu::new()?;
     /// let input = gpu.upload(&[3u32, 1, 2])?;
-    /// let graph = input.iter().find_previous(pleasant::Min, |a, b| a.lt(b)).compile()?;
+    /// let graph = input.iter().find_previous(pleasant::monoid::MinU32, |a, b| a.lt(b)).compile()?;
     /// let output = graph.run()?;
     /// assert_eq!(output.readback()?, [u32::MAX, u32::MAX, 1]);
     /// # Ok(())
@@ -344,12 +344,12 @@ impl<'a, O: StorageType> Stream<'a, O> {
     /// ```compile_fail
     /// use pleasant::Buffer;
     /// fn check(input: &Buffer<u32>) {
-    ///     let _ = input.iter().find_previous(pleasant::Min, |a, b| a + b);
+    ///     let _ = input.iter().find_previous(pleasant::monoid::MinU32, |a, b| a + b);
     /// }
     /// ```
     pub fn find_previous(
         &self,
-        monoid: impl Monoid<O>,
+        monoid: impl Monoid<Element = O>,
         predicate: impl for<'e> FnOnce(Expr<'e, O>, Expr<'e, O>) -> Expr<'e, bool>,
     ) -> Stream<'a, u32> {
         self.defer(self.expression.find_previous(monoid, predicate))
@@ -362,7 +362,7 @@ impl<'a, O: StorageType> Stream<'a, O> {
     /// # fn main() -> anyhow::Result<()> {
     /// let gpu = pleasant::Gpu::new()?;
     /// let input = gpu.upload(&[3u32, 1, 2])?;
-    /// let graph = input.iter().map(|x| x * 2).reduce(pleasant::Sum).compile()?;
+    /// let graph = input.iter().map(|x| x * 2).reduce(pleasant::monoid::SumU32).compile()?;
     /// let output = graph.run()?;
     /// assert_eq!(output.readback()?, [12]);
     /// # Ok(())
@@ -372,10 +372,10 @@ impl<'a, O: StorageType> Stream<'a, O> {
     /// ```compile_fail
     /// use pleasant::Buffer;
     /// fn check(input: &Buffer<f32>) {
-    ///     let _ = input.iter().reduce(pleasant::BitOr);
+    ///     let _ = input.iter().reduce(pleasant::monoid::BitOrU32);
     /// }
     /// ```
-    pub fn reduce(&self, monoid: impl Monoid<O>) -> Stream<'a, O> {
+    pub fn reduce(&self, monoid: impl Monoid<Element = O>) -> Stream<'a, O> {
         self.defer(self.expression.reduce(monoid))
     }
 
@@ -385,13 +385,13 @@ impl<'a, O: StorageType> Stream<'a, O> {
     /// # fn main() -> anyhow::Result<()> {
     /// let gpu = pleasant::Gpu::new()?;
     /// let input = gpu.upload(&[3u32, 1, 2])?;
-    /// let graph = input.iter().inclusive_prefix_scan(pleasant::Sum).compile()?;
+    /// let graph = input.iter().inclusive_prefix_scan(pleasant::monoid::SumU32).compile()?;
     /// let output = graph.run()?;
     /// assert_eq!(output.readback()?, [3, 4, 6]);
     /// # Ok(())
     /// # }
     /// ```
-    pub fn inclusive_prefix_scan(&self, monoid: impl Monoid<O>) -> Stream<'a, O> {
+    pub fn inclusive_prefix_scan(&self, monoid: impl Monoid<Element = O>) -> Stream<'a, O> {
         self.defer(self.expression.inclusive_prefix_scan(monoid))
     }
 
@@ -401,7 +401,7 @@ impl<'a, O: StorageType> Stream<'a, O> {
     /// # fn main() -> anyhow::Result<()> {
     /// let gpu = pleasant::Gpu::new()?;
     /// let input = gpu.upload(&[3u32, 1, 2])?;
-    /// let graph = input.iter().exclusive_prefix_scan(pleasant::Sum).compile()?;
+    /// let graph = input.iter().exclusive_prefix_scan(pleasant::monoid::SumU32).compile()?;
     /// let output = graph.run()?;
     /// assert_eq!(output.readback()?, [0, 3, 4]);
     /// # Ok(())
@@ -411,17 +411,17 @@ impl<'a, O: StorageType> Stream<'a, O> {
     /// ```compile_fail
     /// use pleasant::Buffer;
     /// fn check(input: &Buffer<f32>) {
-    ///     let _ = input.iter().exclusive_prefix_scan(pleasant::BitXor);
+    ///     let _ = input.iter().exclusive_prefix_scan(pleasant::monoid::BitXorU32);
     /// }
     /// ```
-    pub fn exclusive_prefix_scan(&self, monoid: impl Monoid<O>) -> Stream<'a, O> {
+    pub fn exclusive_prefix_scan(&self, monoid: impl Monoid<Element = O>) -> Stream<'a, O> {
         self.defer(self.expression.exclusive_prefix_scan(monoid))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{BitOr, Min, Product, Sum};
+    use crate::monoid;
 
     use super::*;
 
@@ -486,7 +486,7 @@ mod tests {
     fn terminal_scan_reuses_the_result_needed_by_a_branch() -> Result<()> {
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[1u32, 2])?;
-        let sums = input.iter().inclusive_prefix_scan(Sum);
+        let sums = input.iter().inclusive_prefix_scan(monoid::SumU32);
         let graph = (sums.map(|x| x * 2), sums).compile()?;
         assert_eq!(graph.dispatch_count(), 2);
         let (double, total) = graph.run()?;
@@ -503,8 +503,8 @@ mod tests {
     fn terminal_output_is_cached_for_later_branches() -> Result<()> {
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[2u32, 3, 4])?;
-        let sums = input.iter().inclusive_prefix_scan(Sum);
-        let total = sums.reduce(Sum);
+        let sums = input.iter().inclusive_prefix_scan(monoid::SumU32);
+        let total = sums.reduce(monoid::SumU32);
         let graph = (sums, total).compile()?;
 
         assert_eq!(graph.dispatch_count(), 2);
@@ -518,10 +518,13 @@ mod tests {
     fn compile_into_shares_upstream_work_and_keeps_destinations_independent() -> Result<()> {
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[1u32, 2, 3])?;
-        let sums = input.iter().inclusive_prefix_scan(Sum);
-        let total = sums.reduce(Sum);
-        let maximum = sums.reduce(crate::Max);
-        let result = total.zip(&maximum).map(|(a, b)| a + b).reduce(Sum);
+        let sums = input.iter().inclusive_prefix_scan(monoid::SumU32);
+        let total = sums.reduce(monoid::SumU32);
+        let maximum = sums.reduce(monoid::MaxU32);
+        let result = total
+            .zip(&maximum)
+            .map(|(a, b)| a + b)
+            .reduce(monoid::SumU32);
         let destination = gpu.allocate(1)?;
         let first = result.compile_into(&destination)?;
         let second = result.compile()?;
@@ -544,7 +547,10 @@ mod tests {
     fn compile_into_rejects_aliases_across_stages() -> Result<()> {
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[1u32, 2])?;
-        let values = input.iter().inclusive_prefix_scan(Sum).map(|x| x + 1);
+        let values = input
+            .iter()
+            .inclusive_prefix_scan(monoid::SumU32)
+            .map(|x| x + 1);
         assert!(
             values
                 .compile_into(&input)
@@ -559,7 +565,7 @@ mod tests {
     fn zip_fuses_both_branches_of_one_scan() -> Result<()> {
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[1u32, 2, 3])?;
-        let sums = input.iter().inclusive_prefix_scan(Sum);
+        let sums = input.iter().inclusive_prefix_scan(monoid::SumU32);
         let a = sums.map(|x| x * 2);
         let b = sums.map(|x| x + 1);
         let joined = a.zip(&b).map(|(x, y)| x + y);
@@ -634,7 +640,7 @@ mod tests {
             .enumerate()
             .with_buffer(&offsets)
             .map(|((i, ((x, y), z)), table)| x + y + z + table.get(i).unwrap_or(0u32))
-            .inclusive_prefix_scan(Sum)
+            .inclusive_prefix_scan(monoid::SumU32)
             .map(|x| x * 2)
             .compile()?;
         assert_eq!(graph.dispatch_count(), 2);
@@ -687,7 +693,7 @@ mod tests {
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[1u32, 2, 3])?;
         let branches = {
-            let sums = input.iter().inclusive_prefix_scan(Sum);
+            let sums = input.iter().inclusive_prefix_scan(monoid::SumU32);
             (sums.map(|x| x * 2), sums.map(|x| x + 1))
         };
         let first = branches.compile()?;
@@ -717,8 +723,8 @@ mod tests {
     fn nested_branches_share_producers_across_output_types() -> Result<()> {
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[1i32, 1, -1, -1])?;
-        let depths = input.iter().exclusive_prefix_scan(Sum);
-        let parents = depths.find_previous(Min, |a, b| a.lt(b));
+        let depths = input.iter().exclusive_prefix_scan(monoid::SumI32);
+        let parents = depths.find_previous(monoid::MinI32, |a, b| a.lt(b));
         let graph = (
             depths.map(|x| x + 1),
             parents.map(|x| x.eq(u32::MAX).select(0u32, x)),
@@ -739,8 +745,8 @@ mod tests {
     fn identical_scan_calls_keep_distinct_bindings_and_outputs() -> Result<()> {
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[1u32, 2, 3])?;
-        let first = input.iter().inclusive_prefix_scan(Sum);
-        let second = input.iter().inclusive_prefix_scan(Sum);
+        let first = input.iter().inclusive_prefix_scan(monoid::SumU32);
+        let second = input.iter().inclusive_prefix_scan(monoid::SumU32);
         let joined = first.zip(&second).map(|(x, y)| x + y);
         assert_eq!(joined.inputs.len(), 2);
 
@@ -758,8 +764,8 @@ mod tests {
     fn separate_scans_are_not_aliased() -> Result<()> {
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[2u32, 3, 4])?;
-        let sums = input.iter().inclusive_prefix_scan(Sum);
-        let products = input.iter().inclusive_prefix_scan(Product);
+        let sums = input.iter().inclusive_prefix_scan(monoid::SumU32);
+        let products = input.iter().inclusive_prefix_scan(monoid::ProductU32);
         let graph = (sums.map(|x| x + 1), products.map(|x| x + 1)).compile()?;
         assert_eq!(graph.dispatch_count(), 4);
         let (a, b) = graph.run()?;
@@ -783,8 +789,8 @@ mod tests {
         let (sums, total) = {
             let input = gpu.upload(&[1i32, -2, 4])?;
             let graph = (
-                input.iter().inclusive_prefix_scan(Sum),
-                input.iter().reduce(Sum),
+                input.iter().inclusive_prefix_scan(monoid::SumI32),
+                input.iter().reduce(monoid::SumI32),
             )
                 .compile()?;
             gpu.submit(|encoder| graph.encode(encoder))?
@@ -799,7 +805,10 @@ mod tests {
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[2u32, 4])?;
         let destination = gpu.upload(&[99u32])?;
-        let graph = input.iter().reduce(Sum).compile_into(&destination)?;
+        let graph = input
+            .iter()
+            .reduce(monoid::SumU32)
+            .compile_into(&destination)?;
         assert_eq!(destination.readback()?, [99]);
         let output = graph.run()?;
         assert_eq!(destination.raw(), output.raw());
@@ -836,7 +845,7 @@ mod tests {
         let graph = input
             .iter()
             .map(|x| x * 2)
-            .inclusive_prefix_scan(Sum)
+            .inclusive_prefix_scan(monoid::SumU32)
             .map(|x| x + 1)
             .compile()?;
 
@@ -860,7 +869,7 @@ mod tests {
         let graph = input
             .iter()
             .map(|x| x * 2)
-            .exclusive_prefix_scan(Sum)
+            .exclusive_prefix_scan(monoid::SumU32)
             .map(|prefix| prefix + 1)
             .compile()?;
 
@@ -878,7 +887,10 @@ mod tests {
     fn exclusive_scan_starts_with_product_identity() -> Result<()> {
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[2u32, 3, 5, 7])?;
-        let graph = input.iter().exclusive_prefix_scan(Product).compile()?;
+        let graph = input
+            .iter()
+            .exclusive_prefix_scan(monoid::ProductU32)
+            .compile()?;
 
         let output = graph.run()?;
         assert_eq!(output.readback()?, [1, 2, 6, 30]);
@@ -891,7 +903,7 @@ mod tests {
         let input = gpu.upload(&[3i32, -1, 2, 2, 4])?;
         let graph = input
             .iter()
-            .find_previous(Min, |prev, curr| prev.lt(curr))
+            .find_previous(monoid::MinI32, |prev, curr| prev.lt(curr))
             .compile()?;
 
         let indices = graph.run()?;
@@ -909,8 +921,8 @@ mod tests {
         let deltas = gpu.upload(&[1i32, 1, -1, 1, 1, -1, -1, -1])?;
         let graph = deltas
             .iter()
-            .exclusive_prefix_scan(Sum)
-            .find_previous(Min, |prev, curr| prev.lt(curr))
+            .exclusive_prefix_scan(monoid::SumI32)
+            .find_previous(monoid::MinI32, |prev, curr| prev.lt(curr))
             .compile()?;
 
         let parents = graph.run()?;
@@ -928,7 +940,7 @@ mod tests {
         let graph = input
             .iter()
             .map(|x| x & 2)
-            .find_previous(BitOr, |flags, _| flags.ne(0))
+            .find_previous(monoid::BitOrU32, |flags, _| flags.ne(0))
             .map(|index| index.eq(u32::MAX).select(0u32, index))
             .compile()?;
 
@@ -946,7 +958,7 @@ mod tests {
         let input = gpu.allocate::<i32>(0)?;
         let graph = input
             .iter()
-            .find_previous(Min, |prev, curr| prev.lt(curr))
+            .find_previous(monoid::MinI32, |prev, curr| prev.lt(curr))
             .compile()?;
 
         assert_eq!(graph.dispatch_count(), 0);
@@ -962,7 +974,7 @@ mod tests {
         let graph = input
             .iter()
             .map(|x| x * x)
-            .reduce(Sum)
+            .reduce(monoid::SumU32)
             .map(|total| total + 1)
             .compile()?;
 
@@ -984,9 +996,9 @@ mod tests {
         let input = gpu.upload(&[1u32, 2, 3])?;
         let graph = input
             .iter()
-            .inclusive_prefix_scan(Sum)
+            .inclusive_prefix_scan(monoid::SumU32)
             .map(|prefix| prefix * prefix)
-            .reduce(Sum)
+            .reduce(monoid::SumU32)
             .compile()?;
 
         let output = graph.run()?;
@@ -998,7 +1010,7 @@ mod tests {
     fn empty_stream_reduces_to_product_identity() -> Result<()> {
         let gpu = Gpu::new()?;
         let input = gpu.allocate::<u32>(0)?;
-        let graph = input.iter().reduce(Product).compile()?;
+        let graph = input.iter().reduce(monoid::ProductU32).compile()?;
 
         let output = graph.run()?;
         assert_eq!(output.readback()?, [1]);
@@ -1011,7 +1023,7 @@ mod tests {
         let mut values = vec![1u32; 65_537];
         values[65_536] = 7;
         let input = gpu.upload(&values)?;
-        let graph = input.iter().reduce(Sum).compile()?;
+        let graph = input.iter().reduce(monoid::SumU32).compile()?;
 
         let output = graph.run()?;
         assert_eq!(output.readback()?, [65_543]);

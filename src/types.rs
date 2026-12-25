@@ -76,7 +76,7 @@ impl Signed for f32 {}
 ///
 /// fn compile<T: StorageType>(
 ///     input: &Buffer<T>,
-///     monoid: impl Monoid<T>,
+///     monoid: impl Monoid<Element = T>,
 /// ) -> anyhow::Result<ComputeGraph<Buffer<T>>> {
 ///     input.iter().reduce(monoid).compile()
 /// }

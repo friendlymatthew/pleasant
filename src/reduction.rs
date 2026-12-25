@@ -46,7 +46,7 @@ pub(crate) struct Reduction<O: StorageType> {
 }
 
 impl<O: StorageType> Expression<O> {
-    pub fn reduce(&self, monoid: impl Monoid<O>) -> Reduction<O> {
+    pub fn reduce(&self, monoid: impl Monoid<Element = O>) -> Reduction<O> {
         Reduction {
             expression: self.clone(),
             monoid: SymbolicMonoid::new(monoid),
@@ -150,7 +150,7 @@ impl<O: StorageType> Operation<O> for Reduction<O> {
 mod tests {
     use super::*;
     use crate::types::Type;
-    use crate::{Expr, Max, Product, Sum};
+    use crate::{Expr, monoid};
     use insta::assert_snapshot;
     use naga::valid::{Capabilities, ValidationFlags, Validator};
 
@@ -180,7 +180,7 @@ mod tests {
         let reduction = Expression::<u32>::new()
             .enumerate()
             .map(|(i, x)| (i + 1) * x)
-            .reduce(Sum);
+            .reduce(monoid::SumU32);
 
         assert!(
             reduction
@@ -194,7 +194,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, x)| (i + 1) * x)
-            .reduce(Sum)
+            .reduce(monoid::SumU32)
             .run()?
             .readback()?;
         let expected = values
@@ -213,7 +213,7 @@ mod tests {
         let reduction = Expression::<u32>::new()
             .map(|x| x + 1)
             .map(|x| x * 2)
-            .reduce(Sum);
+            .reduce(monoid::SumU32);
 
         assert_eq!(reduction.identity(), 0);
 
@@ -236,8 +236,8 @@ mod tests {
         let pipeline = Expression::<u32>::new().map(|x| x.eq(0).select(-1.0f32, 1.0f32));
         let transform = pipeline.function_wgsl(vec![InputBinding::Element(Type::U32)]);
 
-        let product = pipeline.reduce(Product);
-        let maximum = pipeline.reduce(Max);
+        let product = pipeline.reduce(monoid::ProductF32);
+        let maximum = pipeline.reduce(monoid::MaxF32);
         drop(pipeline);
 
         assert_eq!(
@@ -260,7 +260,9 @@ mod tests {
     fn custom_monoid_preserves_operand_order() {
         struct FirstNonzero;
 
-        impl Monoid<u32> for FirstNonzero {
+        impl Monoid for FirstNonzero {
+            type Element = u32;
+
             fn identity(&self) -> u32 {
                 0
             }
@@ -294,7 +296,7 @@ mod tests {
             .map(|i| (i % 7) as u16 * 10000)
             .collect::<Vec<_>>();
         let input = gpu.upload(&values)?;
-        let reduction = Expression::<u16>::new().reduce(Sum);
+        let reduction = Expression::<u16>::new().reduce(monoid::SumU16);
         assert!(
             !reduction
                 .initial_wgsl(vec![InputBinding::Element(Type::U16)])
@@ -302,7 +304,10 @@ mod tests {
         );
         assert!(!reduction.partial_wgsl().contains("atomic"));
         let sum = values.into_iter().fold(0u16, u16::wrapping_add);
-        assert_eq!(input.iter().reduce(Sum).run()?.readback()?, [sum]);
+        assert_eq!(
+            input.iter().reduce(monoid::SumU16).run()?.readback()?,
+            [sum]
+        );
         Ok(())
     }
 
@@ -313,7 +318,7 @@ mod tests {
             .map(|i| ((i * 37 + i / 29) % 251) as u8)
             .collect::<Vec<_>>();
         let input = gpu.upload(&values)?;
-        let reduction = Expression::<u8>::new().reduce(Sum);
+        let reduction = Expression::<u8>::new().reduce(monoid::SumU8);
         assert!(
             !reduction
                 .initial_wgsl(vec![InputBinding::Element(Type::U8)])
@@ -321,7 +326,7 @@ mod tests {
         );
         assert!(!reduction.partial_wgsl().contains("atomic"));
         let sum = values.into_iter().fold(0u8, u8::wrapping_add);
-        assert_eq!(input.iter().reduce(Sum).run()?.readback()?, [sum]);
+        assert_eq!(input.iter().reduce(monoid::SumU8).run()?.readback()?, [sum]);
         Ok(())
     }
 }

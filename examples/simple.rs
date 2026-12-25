@@ -1,4 +1,4 @@
-use pleasant::{Gpu, Sum};
+use pleasant::{Gpu, monoid::SumU32};
 
 fn main() -> anyhow::Result<()> {
     let gpu = Gpu::new()?;
@@ -7,7 +7,7 @@ fn main() -> anyhow::Result<()> {
         .iter()
         .map(|x| x + 1)
         .map(|x| x * 2)
-        .reduce(Sum)
+        .reduce(SumU32)
         .compile()?;
     let output = graph.run()?;
     assert_eq!(output.readback()?, [28]);

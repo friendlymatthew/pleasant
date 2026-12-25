@@ -1,3 +1,29 @@
+//! built-in monoids for reductions, prefix scans and searches
+//!
+//! the element type must match the stream exactly
+//!
+//! ```
+//! use pleasant::{Buffer, monoid::SumI32};
+//!
+//! fn total(values: &Buffer<i32>) -> anyhow::Result<Buffer<i32>> {
+//!     values.iter().reduce(SumI32).compile()?.run()
+//! }
+//! ```
+//!
+//! a monoid never implicitly converts unsigned values to signed values
+//!
+//! ```compile_fail,E0271
+//! use pleasant::{Buffer, monoid::SumI32};
+//!
+//! fn invalid(values: &Buffer<u32>) {
+//!     let _ = values.iter().reduce(SumI32);
+//! }
+//! ```
+//!
+//! integer sums and products wrap at the width of the element type
+//! floating-point addition and multiplication are not strictly associative
+//! rounding can make parallel results differ from sequential results
+
 use crate::{
     Expr, StorageType,
     expr::IntoExpr,
@@ -5,9 +31,15 @@ use crate::{
     wgsl,
 };
 
-pub trait Monoid<T: StorageType> {
-    fn identity(&self) -> T;
-    fn combine<'a>(&self, lhs: Expr<'a, T>, rhs: Expr<'a, T>) -> Expr<'a, T>;
+pub trait Monoid {
+    type Element: StorageType;
+
+    fn identity(&self) -> Self::Element;
+    fn combine<'a>(
+        &self,
+        lhs: Expr<'a, Self::Element>,
+        rhs: Expr<'a, Self::Element>,
+    ) -> Expr<'a, Self::Element>;
 }
 
 pub(crate) struct SymbolicMonoid<T: StorageType> {
@@ -17,7 +49,7 @@ pub(crate) struct SymbolicMonoid<T: StorageType> {
 }
 
 impl<T: StorageType> SymbolicMonoid<T> {
-    pub(crate) fn new(monoid: impl Monoid<T>) -> Self {
+    pub(crate) fn new(monoid: impl Monoid<Element = T>) -> Self {
         let graph = Graph::new();
         let lhs = graph.input::<T>(0);
         let rhs = graph.input::<T>(1);
@@ -36,14 +68,15 @@ impl<T: StorageType> SymbolicMonoid<T> {
     }
 }
 
-macro_rules! impl_monoid {
-    ($(#[$attr:meta])* $name:ident, |$lhs:ident, $rhs:ident| $body:expr, $($ty:ty => $identity:expr),+ $(,)?) => {
-        $(#[$attr])*
-        #[derive(Debug, Clone, Copy, Default)]
-        pub struct $name;
-
+macro_rules! impl_monoids {
+    (|$lhs:ident, $rhs:ident| $body:expr, $($name:ident: $ty:ty => $identity:expr),+ $(,)?) => {
         $(
-            impl Monoid<$ty> for $name {
+            #[derive(Debug, Clone, Copy, Default)]
+            pub struct $name;
+
+            impl Monoid for $name {
+                type Element = $ty;
+
                 fn identity(&self) -> $ty {
                     $identity
                 }
@@ -56,13 +89,58 @@ macro_rules! impl_monoid {
     };
 }
 
-impl_monoid!(Sum, |a, b| a + b, u8 => 0, u16 => 0, u32 => 0, i32 => 0, f32 => 0.0);
-impl_monoid!(Product, |a, b| a * b, u8 => 1, u16 => 1, u32 => 1, i32 => 1, f32 => 1.0);
-impl_monoid!(Min, |a, b| a.min(b), u8 => u8::MAX, u16 => u16::MAX, u32 => u32::MAX, i32 => i32::MAX, f32 => f32::INFINITY);
-impl_monoid!(Max, |a, b| a.max(b), u8 => u8::MIN, u16 => u16::MIN, u32 => u32::MIN, i32 => i32::MIN, f32 => f32::NEG_INFINITY);
-impl_monoid!(BitAnd, |a, b| a & b, u8 => !0, u16 => !0, u32 => !0, i32 => !0);
-impl_monoid!(BitOr, |a, b| a | b, u8 => 0, u16 => 0, u32 => 0, i32 => 0);
-impl_monoid!(BitXor, |a, b| a ^ b, u8 => 0, u16 => 0, u32 => 0, i32 => 0);
+impl_monoids!(|a, b| a + b,
+    SumU8: u8 => 0,
+    SumU16: u16 => 0,
+    SumU32: u32 => 0,
+    SumI32: i32 => 0,
+    SumF32: f32 => 0.0,
+);
+
+impl_monoids!(|a, b| a * b,
+    ProductU8: u8 => 1,
+    ProductU16: u16 => 1,
+    ProductU32: u32 => 1,
+    ProductI32: i32 => 1,
+    ProductF32: f32 => 1.0,
+);
+
+impl_monoids!(|a, b| a.min(b),
+    MinU8: u8 => u8::MAX,
+    MinU16: u16 => u16::MAX,
+    MinU32: u32 => u32::MAX,
+    MinI32: i32 => i32::MAX,
+    MinF32: f32 => f32::INFINITY,
+);
+
+impl_monoids!(|a, b| a.max(b),
+    MaxU8: u8 => u8::MIN,
+    MaxU16: u16 => u16::MIN,
+    MaxU32: u32 => u32::MIN,
+    MaxI32: i32 => i32::MIN,
+    MaxF32: f32 => f32::NEG_INFINITY,
+);
+
+impl_monoids!(|a, b| a & b,
+    BitAndU8: u8 => !0,
+    BitAndU16: u16 => !0,
+    BitAndU32: u32 => !0,
+    BitAndI32: i32 => !0,
+);
+
+impl_monoids!(|a, b| a | b,
+    BitOrU8: u8 => 0,
+    BitOrU16: u16 => 0,
+    BitOrU32: u32 => 0,
+    BitOrI32: i32 => 0,
+);
+
+impl_monoids!(|a, b| a ^ b,
+    BitXorU8: u8 => 0,
+    BitXorU16: u16 => 0,
+    BitXorU32: u32 => 0,
+    BitXorI32: i32 => 0,
+);
 
 #[cfg(test)]
 mod tests {
@@ -70,7 +148,7 @@ mod tests {
     use crate::ir::{BinOp, Node};
 
     fn check<T: StorageType + std::fmt::Debug + PartialEq>(
-        monoid: impl Monoid<T>,
+        monoid: impl Monoid<Element = T>,
         identity: T,
         op: BinOp,
     ) {
@@ -96,43 +174,57 @@ mod tests {
 
     #[test]
     fn arithmetic() {
-        check(Sum, 0u32, BinOp::Add);
-        check(Sum, 0i32, BinOp::Add);
+        check(SumU8, 0u8, BinOp::Add);
+        check(SumU16, 0u16, BinOp::Add);
+        check(SumU32, 0u32, BinOp::Add);
+        check(SumI32, 0i32, BinOp::Add);
 
-        check(Product, 1u32, BinOp::Mul);
-        check(Product, 1i32, BinOp::Mul);
+        check(ProductU8, 1u8, BinOp::Mul);
+        check(ProductU16, 1u16, BinOp::Mul);
+        check(ProductU32, 1u32, BinOp::Mul);
+        check(ProductI32, 1i32, BinOp::Mul);
     }
 
     #[test]
     fn extrema() {
-        check(Min, u32::MAX, BinOp::Min);
-        check(Min, i32::MAX, BinOp::Min);
+        check(MinU8, u8::MAX, BinOp::Min);
+        check(MinU16, u16::MAX, BinOp::Min);
+        check(MinU32, u32::MAX, BinOp::Min);
+        check(MinI32, i32::MAX, BinOp::Min);
 
-        check(Max, u32::MIN, BinOp::Max);
-        check(Max, i32::MIN, BinOp::Max);
+        check(MaxU8, u8::MIN, BinOp::Max);
+        check(MaxU16, u16::MIN, BinOp::Max);
+        check(MaxU32, u32::MIN, BinOp::Max);
+        check(MaxI32, i32::MIN, BinOp::Max);
     }
 
     #[test]
     fn floating_point_arithmetic() {
-        check(Sum, 0.0f32, BinOp::Add);
-        check(Product, 1.0f32, BinOp::Mul);
+        check(SumF32, 0.0f32, BinOp::Add);
+        check(ProductF32, 1.0f32, BinOp::Mul);
     }
 
     #[test]
     fn floating_point_extrema() {
-        check(Min, f32::INFINITY, BinOp::Min);
-        check(Max, f32::NEG_INFINITY, BinOp::Max);
+        check(MinF32, f32::INFINITY, BinOp::Min);
+        check(MaxF32, f32::NEG_INFINITY, BinOp::Max);
     }
 
     #[test]
     fn bitwise() {
-        check(BitAnd, u32::MAX, BinOp::BitAnd);
-        check(BitAnd, -1i32, BinOp::BitAnd);
+        check(BitAndU8, u8::MAX, BinOp::BitAnd);
+        check(BitAndU16, u16::MAX, BinOp::BitAnd);
+        check(BitAndU32, u32::MAX, BinOp::BitAnd);
+        check(BitAndI32, -1i32, BinOp::BitAnd);
 
-        check(BitOr, 0u32, BinOp::BitOr);
-        check(BitOr, 0i32, BinOp::BitOr);
+        check(BitOrU8, 0u8, BinOp::BitOr);
+        check(BitOrU16, 0u16, BinOp::BitOr);
+        check(BitOrU32, 0u32, BinOp::BitOr);
+        check(BitOrI32, 0i32, BinOp::BitOr);
 
-        check(BitXor, 0u32, BinOp::BitXor);
-        check(BitXor, 0i32, BinOp::BitXor);
+        check(BitXorU8, 0u8, BinOp::BitXor);
+        check(BitXorU16, 0u16, BinOp::BitXor);
+        check(BitXorU32, 0u32, BinOp::BitXor);
+        check(BitXorI32, 0i32, BinOp::BitXor);
     }
 }

@@ -123,7 +123,7 @@ fn emit_tree(source: &mut String, workgroup_size: u32, ty: crate::types::Type) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Expr, Expression, Max, Min, Monoid, Sum, types::Type};
+    use crate::{Expr, Expression, Monoid, monoid, types::Type};
     use insta::assert_snapshot;
     use naga::valid::{Capabilities, ValidationFlags, Validator};
 
@@ -147,7 +147,7 @@ mod tests {
         let reduction = Expression::<u32>::new()
             .map(|x| x & 255)
             .map(|x| x.eq(34).select(1.0f32, 0.0f32))
-            .reduce(Sum);
+            .reduce(monoid::SumF32);
 
         let config = ReduceConfig {
             workgroup_size: 4,
@@ -280,7 +280,9 @@ mod tests {
     fn ordered_tree_for_custom_monoid() {
         struct FirstNonzero;
 
-        impl Monoid<u32> for FirstNonzero {
+        impl Monoid for FirstNonzero {
+            type Element = u32;
+
             fn identity(&self) -> u32 {
                 0
             }
@@ -362,7 +364,7 @@ mod tests {
 
     #[test]
     fn default_passes_use_one_barrier_per_tree_level() {
-        let reduction = Expression::<i32>::new().reduce(Max);
+        let reduction = Expression::<i32>::new().reduce(monoid::MaxI32);
 
         for source in [
             reduction.initial_wgsl(vec![InputBinding::Element(Type::I32)]),
@@ -384,8 +386,8 @@ mod tests {
         };
 
         for reduction in [
-            Expression::<f32>::new().reduce(Min),
-            Expression::<f32>::new().reduce(Max),
+            Expression::<f32>::new().reduce(monoid::MinF32),
+            Expression::<f32>::new().reduce(monoid::MaxF32),
         ] {
             let kernel = reduction.partial_kernel(config);
 
@@ -405,7 +407,7 @@ mod tests {
         };
 
         Expression::<u32>::new()
-            .reduce(Sum)
+            .reduce(monoid::SumU32)
             .initial_kernel(config, vec![InputBinding::Element(Type::U32)]);
     }
 
@@ -418,7 +420,7 @@ mod tests {
         };
 
         Expression::<u32>::new()
-            .reduce(Sum)
+            .reduce(monoid::SumU32)
             .initial_kernel(config, vec![InputBinding::Element(Type::U32)]);
     }
 }

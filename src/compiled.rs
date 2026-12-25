@@ -128,7 +128,7 @@ impl CompiledKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BitAnd, BitOr, BitXor, Expr, Expression, Max, Min, Monoid, Product, Sum};
+    use crate::{Expr, Expression, Monoid, monoid};
     use crate::{execution::Commands, graph::Operation, reduction::ReduceConfig, types::Type};
     use crate::{graph::ComputeGraphBuilder, input::InputBinding};
 
@@ -151,7 +151,7 @@ mod tests {
             items_per_thread: 2,
         };
         let kernel = Expression::<u8>::new()
-            .reduce(Sum)
+            .reduce(monoid::SumU8)
             .initial_kernel(config, vec![InputBinding::Element(Type::U8)]);
 
         assert_eq!(kernel.elements_per_workgroup(), 256);
@@ -169,7 +169,7 @@ mod tests {
         let reduction = Expression::<u32>::new()
             .map(|x| x & 255)
             .map(|x| x.eq(34).select(2.0f32, 1.0f32))
-            .reduce(Product);
+            .reduce(monoid::ProductF32);
 
         let initial = reduction.initial_kernel(
             ReduceConfig::default(),
@@ -198,7 +198,7 @@ mod tests {
             .iter()
             .map(|x| x & 255)
             .map(|x| x.eq(34).select(2.0f32, 1.0f32))
-            .reduce(Product)
+            .reduce(monoid::ProductF32)
             .run()?;
 
         assert_eq!(output.readback()?, [8.0]);
@@ -209,7 +209,9 @@ mod tests {
     #[test]
     fn each_reduction_pass_uses_its_own_block_size() -> Result<()> {
         let gpu = Gpu::new()?;
-        let reduction = Expression::<u32>::new().map(|x| x + 1).reduce(Sum);
+        let reduction = Expression::<u32>::new()
+            .map(|x| x + 1)
+            .reduce(monoid::SumU32);
 
         let initial = ReduceConfig {
             workgroup_size: 4,
@@ -247,7 +249,9 @@ mod tests {
     fn compiles_custom_monoid_with_nondefault_config() -> Result<()> {
         struct FirstNonzero;
 
-        impl Monoid<u32> for FirstNonzero {
+        impl Monoid for FirstNonzero {
+            type Element = u32;
+
             fn identity(&self) -> u32 {
                 0
             }
@@ -310,13 +314,13 @@ mod tests {
         let pipeline = input.iter();
 
         for (reduction, expected) in [
-            (pipeline.reduce(Sum), 14),
-            (pipeline.reduce(Product), -252),
-            (pipeline.reduce(Min), -2),
-            (pipeline.reduce(Max), 7),
-            (pipeline.reduce(BitAnd), 7 & 3 & -2 & 6),
-            (pipeline.reduce(BitOr), 7 | 3 | -2 | 6),
-            (pipeline.reduce(BitXor), 7 ^ 3 ^ -2 ^ 6),
+            (pipeline.reduce(monoid::SumI32), 14),
+            (pipeline.reduce(monoid::ProductI32), -252),
+            (pipeline.reduce(monoid::MinI32), -2),
+            (pipeline.reduce(monoid::MaxI32), 7),
+            (pipeline.reduce(monoid::BitAndI32), 7 & 3 & -2 & 6),
+            (pipeline.reduce(monoid::BitOrI32), 7 | 3 | -2 | 6),
+            (pipeline.reduce(monoid::BitXorI32), 7 ^ 3 ^ -2 ^ 6),
         ] {
             let output = reduction.run()?;
 
@@ -351,7 +355,7 @@ mod tests {
                 .iter()
                 .map(|x| x + 1)
                 .map(|x| x * 2)
-                .reduce(Sum)
+                .reduce(monoid::SumU32)
                 .compile_into(&output)?;
 
             assert_eq!(plan.dispatch_count(), passes, "length {len}");
@@ -376,7 +380,7 @@ mod tests {
         let len = (limit + 1) * config.elements_per_block() as usize + 1;
         let input = gpu.upload(&vec![1u32; len])?;
 
-        let reduction = Expression::<u32>::new().reduce(Sum);
+        let reduction = Expression::<u32>::new().reduce(monoid::SumU32);
         let output = gpu.allocate(1)?;
         let commands = reduction.prepare_with_configs(
             &gpu,
@@ -425,7 +429,7 @@ mod tests {
         let plan = input
             .iter()
             .map(|x| x.eq(0).select(9.0f32, 2.0f32))
-            .reduce(Product)
+            .reduce(monoid::ProductF32)
             .compile_into(&output)?;
 
         assert_eq!(plan.dispatch_count(), 0);
@@ -457,7 +461,7 @@ mod tests {
         let input = gpu.upload(&vec![2i32; 2049])?;
         let output = gpu.allocate(1)?;
 
-        let plan = input.iter().reduce(Sum).compile_into(&output)?;
+        let plan = input.iter().reduce(monoid::SumI32).compile_into(&output)?;
 
         plan.run()?;
 
@@ -477,7 +481,7 @@ mod tests {
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[1u32, 2, 3])?;
         let output = gpu.allocate(1)?;
-        let compiled = input.iter().reduce(Sum);
+        let compiled = input.iter().reduce(monoid::SumU32);
 
         compiled.compile_into(&output)?.run()?;
 
@@ -502,7 +506,7 @@ mod tests {
         assert!(
             output
                 .iter()
-                .reduce(Sum)
+                .reduce(monoid::SumU32)
                 .compile_into(&output)
                 .unwrap_err()
                 .to_string()
@@ -518,13 +522,22 @@ mod tests {
         let empty = gpu.allocate::<f32>(0)?;
         let input = gpu.upload(&[3.0f32, 6.0])?;
         let negative = gpu.upload(&[-3.0f32, -6.0])?;
-        assert_eq!(empty.iter().reduce(Min).run()?.readback()?, [f32::INFINITY]);
         assert_eq!(
-            empty.iter().reduce(Max).run()?.readback()?,
+            empty.iter().reduce(monoid::MinF32).run()?.readback()?,
+            [f32::INFINITY]
+        );
+        assert_eq!(
+            empty.iter().reduce(monoid::MaxF32).run()?.readback()?,
             [f32::NEG_INFINITY]
         );
-        assert_eq!(input.iter().reduce(Min).run()?.readback()?, [3.0]);
-        assert_eq!(negative.iter().reduce(Max).run()?.readback()?, [-3.0]);
+        assert_eq!(
+            input.iter().reduce(monoid::MinF32).run()?.readback()?,
+            [3.0]
+        );
+        assert_eq!(
+            negative.iter().reduce(monoid::MaxF32).run()?.readback()?,
+            [-3.0]
+        );
 
         Ok(())
     }

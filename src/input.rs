@@ -141,7 +141,7 @@ pub(crate) fn bind<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Expression, Sum};
+    use crate::{Expression, monoid};
 
     #[test]
     fn resolve_mixed_sources_in_binding_order() -> Result<()> {
@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(bound[1].raw, lookup.raw());
         buffers[0].1 = InputBinding::Element(Type::I32);
         assert!(bind(&gpu, &buffers).is_err());
-        let indices = input.iter().inclusive_prefix_scan(Sum);
+        let indices = input.iter().inclusive_prefix_scan(monoid::SumU32);
         let output = indices
             .with_buffer(&lookup)
             .map(|(i, t)| t.get(i - 1).unwrap_or(0))
@@ -252,7 +252,7 @@ mod tests {
         let dot = Expression::<u32>::new()
             .zip::<u32>(1)
             .map(|(x, y)| x * y)
-            .reduce(Sum);
+            .reduce(monoid::SumU32);
         let sources = [
             dot.initial_wgsl(vec![
                 InputBinding::Element(Type::U32),
@@ -271,7 +271,7 @@ mod tests {
         left.iter()
             .zip(&right.iter())
             .map(|(x, y)| x * y)
-            .reduce(Sum)
+            .reduce(monoid::SumU32)
             .compile_into(&output)?
             .run()?;
 
@@ -284,7 +284,7 @@ mod tests {
                 .iter()
                 .zip(&empty.iter())
                 .map(|(x, y)| x * y)
-                .reduce(Sum)
+                .reduce(monoid::SumU32)
                 .run()?
                 .readback()?,
             [0]
@@ -310,17 +310,17 @@ mod tests {
         let flags = gpu.upload(&states)?;
 
         for (scan, inclusive) in [
-            (deltas.inclusive_prefix_scan(Sum), true),
-            (deltas.exclusive_prefix_scan(Sum), false),
+            (deltas.inclusive_prefix_scan(monoid::SumI32), true),
+            (deltas.exclusive_prefix_scan(monoid::SumI32), false),
         ] {
             let stream = input
                 .iter()
                 .zip(&flags.iter())
                 .map(|(byte, state)| state.eq(0).select(byte.eq(123).select(1i32, -1i32), 0i32));
             let output = if inclusive {
-                stream.inclusive_prefix_scan(Sum)
+                stream.inclusive_prefix_scan(monoid::SumI32)
             } else {
-                stream.exclusive_prefix_scan(Sum)
+                stream.exclusive_prefix_scan(monoid::SumI32)
             }
             .run()?
             .readback()?;

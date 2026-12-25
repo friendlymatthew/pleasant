@@ -48,7 +48,7 @@ impl SymbolicPredicate {
 impl<O: StorageType> Expression<O> {
     pub fn find_previous(
         &self,
-        monoid: impl Monoid<O>,
+        monoid: impl Monoid<Element = O>,
         predicate: impl for<'a> FnOnce(Expr<'a, O>, Expr<'a, O>) -> Expr<'a, bool>,
     ) -> FindPrevious<O> {
         FindPrevious {
@@ -124,8 +124,8 @@ impl<T: StorageType> Operation<u32> for FindPrevious<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::monoid;
     use crate::types::Type;
-    use crate::{BitOr, Max, Min, Sum};
 
     #[test]
     fn predicate_takes_previous_before_current() {
@@ -177,7 +177,7 @@ mod tests {
             let output = gpu.allocate::<u32>(values.len())?;
             let plan = input
                 .iter()
-                .find_previous(Min, |a, b| a.lt(b))
+                .find_previous(monoid::MinI32, |a, b| a.lt(b))
                 .compile_into(&output)?;
 
             let expected_dispatches = match n {
@@ -204,11 +204,11 @@ mod tests {
 
         let scan = deltas
             .iter()
-            .exclusive_prefix_scan(Sum)
+            .exclusive_prefix_scan(monoid::SumI32)
             .compile_into(&depths)?;
         let search = depths
             .iter()
-            .find_previous(Min, |a, b| a.lt(b))
+            .find_previous(monoid::MinI32, |a, b| a.lt(b))
             .compile_into(&parents)?;
 
         gpu.submit(|encoder| {
@@ -229,7 +229,7 @@ mod tests {
         let output = gpu.allocate(values.len())?;
         let plan = input
             .iter()
-            .find_previous(BitOr, |flags, _| (flags & 2).ne(0))
+            .find_previous(monoid::BitOrU32, |flags, _| (flags & 2).ne(0))
             .compile_into(&output)?;
 
         plan.run()?;
@@ -260,7 +260,7 @@ mod tests {
             .zip::<f32>(1)
             .enumerate()
             .map(|(i, (a, b))| i.eq(a).select(b, -1.0))
-            .find_previous(Max, |a, b| a.ge(b));
+            .find_previous(monoid::MaxF32, |a, b| a.ge(b));
 
         let indices = (0..1100u32).map(|i| i & !1).collect::<Vec<_>>();
         let floats = (0..1100).map(|i| (i % 91) as f32).collect::<Vec<_>>();
@@ -286,7 +286,7 @@ mod tests {
                 .zip(&b.iter())
                 .enumerate()
                 .map(|(i, (a, b))| i.eq(a).select(b, -1.0))
-                .find_previous(Max, |a, b| a.ge(b))
+                .find_previous(monoid::MaxF32, |a, b| a.ge(b))
                 .run()?
                 .readback()?,
             reference(&values, |a, b| a >= b)
@@ -295,7 +295,7 @@ mod tests {
             a.iter()
                 .zip(&gpu.upload(&[1.0f32])?.iter())
                 .map(|(_, x)| x)
-                .find_previous(Max, |a, b| a.ge(b))
+                .find_previous(monoid::MaxF32, |a, b| a.ge(b))
                 .compile()
                 .is_err()
         );
@@ -312,7 +312,7 @@ mod tests {
         let input = gpu.upload(&values)?;
         let previous = input
             .iter()
-            .find_previous(Min, |a, b| a.lt(b))
+            .find_previous(monoid::MinU16, |a, b| a.lt(b))
             .run()?
             .readback()?;
         for (i, &j) in previous.iter().enumerate() {
@@ -328,14 +328,14 @@ mod tests {
             .map(|i| ((i * 37 + i / 29) % 251) as u8)
             .collect::<Vec<_>>();
         let input = gpu.upload(&values)?;
-        let search = Expression::<u8>::new().find_previous(Min, |a, b| a.lt(b));
+        let search = Expression::<u8>::new().find_previous(monoid::MinU8, |a, b| a.lt(b));
         let (transform, summarize, search) = search.kernels(vec![InputBinding::Element(Type::U8)]);
         assert!(transform.is_none());
         assert!(!summarize.source.contains("atomic"));
         assert!(!search.source.contains("atomic"));
         let previous = input
             .iter()
-            .find_previous(Min, |a, b| a.lt(b))
+            .find_previous(monoid::MinU8, |a, b| a.lt(b))
             .run()?
             .readback()?;
         let mut stack: Vec<usize> = Vec::new();

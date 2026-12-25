@@ -394,7 +394,7 @@ impl<I: InputShape, O: StorageType> CompiledPipeline<I, O> {
         Ok(output)
     }
 
-    /// Prepare a reusable graph with a distinct caller-provided output on the pipeline's device.
+    /// prepare a reusable graph with a distinct caller-provided output on the pipeline's device
     pub fn prepare_into(&self, input: I::Buffers<'_>, output: &Buffer<O>) -> Result<ComputeGraph> {
         let bindings = I::bind(&self.gpu, input)?;
         let inputs = bindings.as_ref();

@@ -70,7 +70,7 @@ impl ComputeGraphBuilder {
                 if let Some(output) = self.cache.get(*id) {
                     return Ok(output);
                 }
-                // Dependencies may recursively populate the same cache.
+                // dependencies may recursively populate the same cache
                 let output = producer.prepare(self)?;
                 self.cache.insert(*id, &output);
                 Ok(output)

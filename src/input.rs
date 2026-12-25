@@ -27,7 +27,7 @@ pub trait InputShape: InputSignature {
     #[doc(hidden)]
     type Sources<'a>: Clone;
 
-    /// Own the resolved handles while the pipeline borrows them for binding.
+    /// own the resolved handles while the pipeline borrows them for binding
     #[doc(hidden)]
     type Resolved;
 
@@ -141,9 +141,75 @@ impl<T: StorageType> InputShape for T {
     }
 }
 
+/// concatenate the source tuples without changing the nested shape of mapped values
+pub trait ZipInputs<R: InputShape>: InputShape {
+    type Joined: InputShape;
+
+    fn join<'a, 'l: 'a, 'r: 'a>(
+        left: &Self::Sources<'l>,
+        right: &R::Sources<'r>,
+    ) -> <Self::Joined as InputShape>::Sources<'a>;
+}
+
+pub trait WithBuffer<T: StorageType>: InputShape
+where
+    Self::Appended<Buffer<T>>: InputShape,
+{
+    fn append_lookup<'a, 'l: 'a>(
+        sources: &Self::Sources<'l>,
+        buffer: &'a Buffer<T>,
+    ) -> <Self::Appended<Buffer<T>> as InputShape>::Sources<'a>;
+}
+
+// store a single source directly and multiple sources in a flat tuple
+macro_rules! slots {
+    ($one:ident) => { $one };
+    ($($slot:ident),+) => { ($($slot,)+) };
+}
+
+// each split of a supported input tuple gives one pair of stream signatures
+// each side starts with an element and may include lookup buffers in later slots
+macro_rules! impl_joins {
+    ([$l:ident:$x:ident $(, $ls:ident:$xs:ident)*] $r:ident:$y:ident $(, $rs:ident:$ys:ident)*) => {
+        impl<$l: StorageType, $($ls: InputSlot,)* $r: StorageType, $($rs: InputSlot,)*>
+            ZipInputs<slots!($r $(, $rs)*)> for slots!($l $(, $ls)*)
+        {
+            type Joined = ($l, $($ls,)* $r, $($rs,)*);
+
+            fn join<'a, 'l: 'a, 'r: 'a>(
+                left: &Self::Sources<'l>,
+                right: &<slots!($r $(, $rs)*) as InputShape>::Sources<'r>,
+            ) -> <Self::Joined as InputShape>::Sources<'a> {
+                let slots!($x $(, $xs)*) = left;
+                let slots!($y $(, $ys)*) = right;
+                ($x.clone(), $($xs.clone(),)* $y.clone(), $($ys.clone(),)*)
+            }
+        }
+        impl_joins!(@next [$l:$x $(, $ls:$xs)*] $r:$y $(, $rs:$ys)*);
+    };
+    (@next [$($left:tt)*] $r:ident:$y:ident, $($rest:tt)+) => {
+        impl_joins!([$($left)*, $r:$y] $($rest)+);
+    };
+    (@next [$l:ident:$x:ident $(, $ls:ident:$xs:ident)*] $r:ident:$y:ident) => {
+        impl<$l: StorageType, $($ls: InputSlot,)* T: StorageType>
+            WithBuffer<T> for slots!($l $(, $ls)*)
+        {
+            fn append_lookup<'a, 'l: 'a>(
+                sources: &Self::Sources<'l>,
+                buffer: &'a Buffer<T>,
+            ) -> <Self::Appended<Buffer<T>> as InputShape>::Sources<'a> {
+                let slots!($x $(, $xs)*) = sources;
+                ($x.clone(), $($xs.clone(),)* Source::Buffer(buffer))
+            }
+        }
+    };
+}
+
 // generate flat binding tuples up to the same arity as Shape
 macro_rules! impl_inputs {
     ($first:ident:$head:ident, $($rest:ident:$tail:ident),+) => {
+        impl_joins!([$first:$head] $($rest:$tail),+);
+
         impl<$first: InputSlot, $($rest: InputSlot),+>
             InputSignature for ($first, $($rest,)+) {
             const INPUTS: &'static [InputBinding] = &[

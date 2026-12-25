@@ -3,6 +3,7 @@ use anyhow::{Result, ensure};
 use crate::{
     Buffer, CompiledPipeline, ComputeGraph, Expr, Gpu, InputShape, Monoid, Pipeline, StorageType,
     graph::ComputeGraphBuilder,
+    input::{WithBuffer, ZipInputs},
     shape::{IntoShape, Shape},
     source::{OperationProducer, Source},
 };
@@ -14,6 +15,75 @@ pub struct Stream<'a, I: InputShape, O: Shape = I> {
 }
 
 impl<'a, I: InputShape, O: Shape> Stream<'a, I, O> {
+    /// pair each value with its zero-based position without an extra dispatch
+    pub fn enumerate(&self) -> Stream<'a, I, (u32, O)>
+    where
+        O::Ids: Clone,
+    {
+        Stream {
+            gpu: self.gpu,
+            inputs: self.inputs.clone(),
+            pipeline: self.pipeline.enumerate(),
+        }
+    }
+
+    /// pair two equal-length streams, fusing their pending expressions into the next kernel
+    /// compilation checks that both streams use the same gpu device and have equal lengths
+    /// each side keeps its input slots, including shared bindings
+    ///
+    /// ```
+    /// use pleasant::Gpu;
+    /// # fn main() -> anyhow::Result<()> {
+    /// let gpu = Gpu::new()?;
+    /// let values = gpu.upload(&[2u32, 4, 6])?;
+    /// let weights = gpu.upload(&[1u32, 2, 3])?;
+    /// let offsets = gpu.upload(&[10u32, 20])?;
+    /// let (graph, output) = values.iter()
+    ///     .zip(&weights.iter())
+    ///     .enumerate()
+    ///     .with_buffer(&offsets)
+    ///     .map(|((i, (x, w)), table)| x * w + table.get(i).unwrap_or(0u32))
+    ///     .compile()?;
+    /// graph.run()?;
+    /// assert_eq!(output.readback()?, [12, 28, 18]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn zip<'b, 'r: 'b, J: InputShape, P: Shape>(
+        &self,
+        right: &Stream<'r, J, P>,
+    ) -> Stream<'b, I::Joined, (O, P)>
+    where
+        'a: 'b,
+        I: ZipInputs<J>,
+        O::Ids: Clone,
+    {
+        Stream {
+            gpu: self.gpu,
+            inputs: I::join(&self.inputs, &right.inputs),
+            pipeline: self.pipeline.join(&right.pipeline),
+        }
+    }
+
+    /// make a nonempty buffer available for indexed reads alongside each value
+    /// the lookup buffer may have a different length from the stream
+    pub fn with_buffer<'b, T: StorageType>(
+        &self,
+        buffer: &'b Buffer<T>,
+    ) -> Stream<'b, I::Appended<Buffer<T>>, (O, Buffer<T>)>
+    where
+        'a: 'b,
+        I: WithBuffer<T>,
+        I::Appended<Buffer<T>>: InputShape,
+        O::Ids: Clone,
+    {
+        Stream {
+            gpu: self.gpu,
+            inputs: I::append_lookup(&self.inputs, buffer),
+            pipeline: self.pipeline.with_buffer(),
+        }
+    }
+
     pub fn map<'e, R: IntoShape>(
         &'e self,
         f: impl FnOnce(O::View<'e>) -> R,
@@ -27,7 +97,7 @@ impl<'a, I: InputShape, O: Shape> Stream<'a, I, O> {
 }
 
 impl<I: InputShape, O: StorageType> Stream<'_, I, O> {
-    /// Prepare this output in a fresh graph. Use [`Compile`] to share work across outputs.
+    /// prepare this output in a fresh graph or use [`Compile`] to share work across outputs
     pub fn compile(&self) -> Result<(ComputeGraph, Buffer<O>)> {
         let mut builder = ComputeGraphBuilder::new(self.gpu);
         let output = self.compile_in(&mut builder)?;
@@ -45,9 +115,9 @@ impl<I: InputShape, O: StorageType> Stream<'_, I, O> {
     }
 }
 
-/// Compile two to twelve streams together, returning their buffers in tuple order.
-/// Branches derived from the same scan, reduction or search reuse its result.
-/// Each call prepares an independent graph.
+/// compile two to twelve streams together, returning their buffers in tuple order
+/// branches derived from the same scan, reduction or search reuse its result
+/// each call prepares an independent graph
 ///
 /// ```
 /// use pleasant::{Compile, Gpu, Sum};
@@ -114,12 +184,12 @@ where
         }
     }
 
-    /// Return the nearest matching index strictly before each position, or `u32::MAX`.
+    /// return the nearest matching index strictly before each position, or `u32::MAX`
     ///
-    /// The predicate receives a previous value or block summary and the current value.
-    /// It must satisfy `p(combine(a, b), x) == (p(a, x) || p(b, x))`.
-    /// For example, use [`crate::Min`] with `|prev, curr| prev.lt(curr)` to find
-    /// the nearest smaller value. See [`Pipeline::find_previous`] for details.
+    /// the predicate receives a previous value or block summary and the current value
+    /// it must satisfy `p(combine(a, b), x) == (p(a, x) || p(b, x))`
+    /// for example, use [`crate::Min`] with `|prev, curr| prev.lt(curr)` to find
+    /// the nearest smaller value (see [`Pipeline::find_previous`] for details)
     pub fn find_previous(
         &self,
         monoid: impl Monoid<O>,
@@ -129,20 +199,20 @@ where
         self.defer(move |gpu| search.compile(gpu))
     }
 
-    /// Reduce the stream to one element, using the monoid identity for empty inputs.
-    /// Preceding maps run in the first reduction pass.
+    /// reduce the stream to one element, using the monoid identity for empty inputs
+    /// preceding maps run in the first reduction pass
     pub fn reduce(&self, monoid: impl Monoid<O>) -> Stream<'a, O> {
         let reduction = self.pipeline.reduce(monoid);
         self.defer(move |gpu| reduction.compile(gpu))
     }
 
-    /// Combine elements up to and including the current position.
+    /// combine elements up to and including the current position
     pub fn inclusive_prefix_scan(&self, monoid: impl Monoid<O>) -> Stream<'a, O> {
         let scan = self.pipeline.inclusive_prefix_scan(monoid);
         self.defer(move |gpu| scan.compile(gpu))
     }
 
-    /// Combine elements strictly before each position, starting with the monoid identity.
+    /// combine elements strictly before each position, starting with the monoid identity
     pub fn exclusive_prefix_scan(&self, monoid: impl Monoid<O>) -> Stream<'a, O> {
         let scan = self.pipeline.exclusive_prefix_scan(monoid);
         self.defer(move |gpu| scan.compile(gpu))
@@ -156,6 +226,131 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zip_fuses_both_branches_of_one_scan() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = gpu.upload(&[1u32, 2, 3])?;
+        let sums = input.iter().inclusive_prefix_scan(Sum);
+        let a = sums.map(|x| x * 2);
+        let b = sums.map(|x| x + 1);
+        let (graph, output) = a.zip(&b).map(|(x, y)| x + y).compile()?;
+
+        assert_eq!(graph.dispatch_count(), 2);
+        graph.run()?;
+        assert_eq!(output.readback()?, [4, 10, 19]);
+
+        input.write(&[4, 5, 6])?;
+        graph.run()?;
+        assert_eq!(output.readback()?, [13, 28, 46]);
+        Ok(())
+    }
+
+    #[test]
+    fn zip_remaps_nested_right_values_and_indices() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let a = gpu.upload(&[1u32, 2, 3])?;
+        let b = gpu.upload(&[4u32, 5, 6])?;
+        let c = gpu.upload(&[-1i32, 1, -1])?;
+        let d = gpu.upload(&[8u32, 9, 10])?;
+        let left = a.iter().zip(&b.iter());
+        let right = c
+            .iter()
+            .zip(&d.iter())
+            .enumerate()
+            .map(|(i, (sign, x))| (sign.lt(0), [x + i, x * 2]));
+        let (graph, output) = left
+            .zip(&right)
+            .map(|((a, b), (negative, [x, y]))| a + b + negative.select(x, y))
+            .compile()?;
+
+        assert_eq!(graph.dispatch_count(), 1);
+        graph.run()?;
+        assert_eq!(output.readback()?, [13, 25, 21]);
+        Ok(())
+    }
+
+    #[test]
+    fn zipped_lookups_keep_their_own_lengths_and_fallbacks() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let positions = gpu.upload(&[0u32, 2, 1])?;
+        let left_table = gpu.upload(&[10u32, 20])?;
+        let right_table = gpu.upload(&[3u32, 4, 5, 6])?;
+        let left = positions
+            .iter()
+            .with_buffer(&left_table)
+            .map(|(i, table)| table.get(i).unwrap_or(100u32));
+        let right = positions
+            .iter()
+            .with_buffer(&right_table)
+            .map(|(i, table)| table.get(i + 1).unwrap_or(200u32));
+        let (graph, output) = left.zip(&right).map(|(x, y)| x + y).compile()?;
+        assert_eq!(graph.dispatch_count(), 1);
+        graph.run()?;
+        assert_eq!(output.readback()?, [14, 106, 25]);
+        Ok(())
+    }
+
+    #[test]
+    fn chained_zip_enumerate_and_lookup_feed_a_scan() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let a = gpu.upload(&[1u32, 2, 3])?;
+        let b = gpu.upload(&[2u32, 3, 4])?;
+        let offsets = gpu.upload(&[10u32, 20])?;
+        let (graph, output) = a
+            .iter()
+            .zip(&b.iter())
+            .zip(&a.iter())
+            .enumerate()
+            .with_buffer(&offsets)
+            .map(|((i, ((x, y), z)), table)| x + y + z + table.get(i).unwrap_or(0u32))
+            .inclusive_prefix_scan(Sum)
+            .map(|x| x * 2)
+            .compile()?;
+        assert_eq!(graph.dispatch_count(), 2);
+        graph.run()?;
+        assert_eq!(output.readback()?, [28, 82, 102]);
+        Ok(())
+    }
+
+    #[test]
+    fn stream_binding_validation() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let a = gpu.upload(&[1u32, 2])?;
+        let short = gpu.upload(&[1u32])?;
+        let empty = gpu.allocate::<u32>(0)?;
+        let foreign = Gpu::new()?.upload(&[1u32, 2])?;
+        assert!(
+            a.iter()
+                .zip(&short.iter())
+                .map(|(x, y)| x + y)
+                .compile()
+                .is_err()
+        );
+        assert!(
+            a.iter()
+                .zip(&foreign.iter())
+                .map(|(x, y)| x + y)
+                .compile()
+                .is_err()
+        );
+        assert!(
+            a.iter()
+                .with_buffer(&empty)
+                .map(|(i, t)| t.get(i).unwrap_or(0u32))
+                .compile()
+                .is_err()
+        );
+        let (graph, output) = empty
+            .iter()
+            .zip(&empty.iter())
+            .map(|(x, y)| x + y)
+            .compile()?;
+        assert_eq!(graph.dispatch_count(), 0);
+        graph.run()?;
+        assert!(output.readback()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn branches_share_one_scan_per_compilation() -> Result<()> {
         let gpu = Gpu::new()?;
         let input = gpu.upload(&[1u32, 2, 3])?;
@@ -166,7 +361,7 @@ mod tests {
         let (first, (double, next)) = branches.compile()?;
         let (second, (other_double, other_next)) = branches.compile()?;
 
-        // Each graph needs its own scan, followed by two independent maps.
+        // each graph needs its own scan, followed by two independent maps
         assert_eq!(first.dispatch_count(), 3);
         assert_eq!(second.dispatch_count(), 3);
         first.run()?;
@@ -199,7 +394,7 @@ mod tests {
         )
             .compile()?;
 
-        // One scan, one search, three output maps.
+        // one scan, one search, three output maps
         assert_eq!(graph.dispatch_count(), 5);
         graph.run()?;
         assert_eq!(levels.readback()?, [1i32, 2, 3, 2]);
@@ -244,7 +439,7 @@ mod tests {
 
         input.write(&[4, 5, 6])?;
 
-        // notice how we're not recomputing the graph, swag
+        // replay the graph with the updated input
         g.run()?;
         assert_eq!(o.readback()?, [9, 11, 13]);
 
@@ -389,7 +584,7 @@ mod tests {
             .map(|total| total + 1)
             .compile()?;
 
-        // One reduction dispatch and one map over the single result.
+        // one reduction dispatch and one map over the single result
         assert_eq!(graph.dispatch_count(), 2);
         assert_eq!(output.len(), 1);
         graph.run()?;

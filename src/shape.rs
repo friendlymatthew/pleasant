@@ -4,8 +4,25 @@ use crate::{
     types::GpuType,
 };
 
+/// translate every expression root in a scalar, tuple or array
+pub trait Remap: Sized {
+    fn remap(&self, id: &mut impl FnMut(NodeId) -> NodeId) -> Self;
+}
+
+impl Remap for NodeId {
+    fn remap(&self, id: &mut impl FnMut(NodeId) -> NodeId) -> Self {
+        id(*self)
+    }
+}
+
+impl<T: Remap, const N: usize> Remap for [T; N] {
+    fn remap(&self, id: &mut impl FnMut(NodeId) -> NodeId) -> Self {
+        self.each_ref().map(|item| item.remap(id))
+    }
+}
+
 pub trait Shape {
-    type Ids;
+    type Ids: Remap;
     type View<'a>;
 
     fn view<'a>(graph: &'a Graph, ids: &Self::Ids) -> Self::View<'a>;
@@ -54,6 +71,13 @@ impl<T: IntoShape, const N: usize> IntoShape for [T; N] {
 macro_rules! impl_tuples {
     () => {};
     ($first:ident:$head:ident $(, $rest:ident:$tail:ident)*) => {
+        impl<$first: Remap, $($rest: Remap),*> Remap for ($first, $($rest,)*) {
+            fn remap(&self, id: &mut impl FnMut(NodeId) -> NodeId) -> Self {
+                let ($head, $($tail,)*) = self;
+                ($head.remap(id), $($tail.remap(id),)*)
+            }
+        }
+
         impl<$first: Shape, $($rest: Shape),*> Shape for ($first, $($rest,)*) {
             type Ids = ($first::Ids, $($rest::Ids,)*);
             type View<'a> = ($first::View<'a>, $($rest::View<'a>,)*);

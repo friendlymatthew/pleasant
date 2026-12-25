@@ -2,6 +2,7 @@ use std::cell::RefCell;
 
 use crate::{
     expr::Expr,
+    shape::Remap,
     types::{GpuType, Type},
 };
 
@@ -120,34 +121,42 @@ pub enum Node {
 }
 
 impl Node {
-    /// visits operands in argument order, including repeated uses of the same node
-    pub fn for_each_operand(self, mut visit: impl FnMut(NodeId)) {
+    fn map_operands(self, mut map: impl FnMut(NodeId) -> NodeId) -> Self {
         match self {
-            Self::Arg(_) | Self::Index | Self::Lit(_) => {}
+            Self::Arg(_) | Self::Index | Self::Lit(_) => self,
             Self::Load {
                 length,
                 index,
                 fallback,
-            } => {
-                visit(length);
-                visit(index);
-                visit(fallback);
-            }
-            Self::Unary { arg, .. } => visit(arg),
-            Self::Binary { lhs, rhs, .. } => {
-                visit(lhs);
-                visit(rhs);
-            }
+            } => Self::Load {
+                length: map(length),
+                index: map(index),
+                fallback: map(fallback),
+            },
+            Self::Unary { op, arg } => Self::Unary { op, arg: map(arg) },
+            Self::Binary { op, lhs, rhs } => Self::Binary {
+                op,
+                lhs: map(lhs),
+                rhs: map(rhs),
+            },
             Self::Select {
                 cond,
                 accept,
                 reject,
-            } => {
-                visit(cond);
-                visit(accept);
-                visit(reject);
-            }
+            } => Self::Select {
+                cond: map(cond),
+                accept: map(accept),
+                reject: map(reject),
+            },
         }
+    }
+
+    /// visits operands in argument order, including repeated uses of the same node
+    pub fn for_each_operand(self, mut visit: impl FnMut(NodeId)) {
+        self.map_operands(|id| {
+            visit(id);
+            id
+        });
     }
 }
 
@@ -193,15 +202,41 @@ impl Graph {
         })
     }
 
+    /// import the right branch of a zip with its bindings after the left inputs
+    pub(crate) fn import<R: Remap>(&self, other: &Graph, roots: &R, offset: u32) -> R {
+        let live = other.reachable_roots(roots);
+        let mut ids = vec![None; live.len()];
+        for (id, mut item) in other.iter() {
+            if !live[id.index()] {
+                continue;
+            }
+            item.node = match item.node {
+                Node::Arg(index) => Node::Arg(offset + index),
+                node => node.map_operands(|arg| ids[arg.index()].expect("operand precedes user")),
+            };
+            ids[id.index()] = Some(self.push_node(item));
+        }
+        roots.remap(&mut |root| ids[root.index()].expect("root was imported"))
+    }
+
     /// marks the root and all its dependencies in a graph-sized mask
     /// the root must belong to this graph
     pub fn reachable(&self, root: NodeId) -> Vec<bool> {
+        self.reachable_roots(&root)
+    }
+
+    fn reachable_roots(&self, roots: &impl Remap) -> Vec<bool> {
         let nodes = self.nodes.borrow();
         let mut reachable = vec![false; nodes.len()];
-        reachable[root.index()] = true;
+        let mut end = 0;
+        roots.remap(&mut |id| {
+            end = end.max(id.index() + 1);
+            reachable[id.index()] = true;
+            id
+        });
 
         // operands precede their consumers, so one reverse pass suffices
-        for i in (0..=root.index()).rev() {
+        for i in (0..end).rev() {
             if reachable[i] {
                 nodes[i].node.for_each_operand(|operand| {
                     reachable[operand.index()] = true;

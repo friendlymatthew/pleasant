@@ -28,8 +28,8 @@ struct Allocation {
     len: usize,
 }
 
-// Only a producer's typed key can retrieve its allocation. The untyped storage
-// stays private here so no caller can choose a different element type on lookup.
+// keep untyped allocations private so the producer key determines
+// the element type on lookup
 #[derive(Default)]
 pub(crate) struct ProducerCache(HashMap<u64, Allocation>);
 

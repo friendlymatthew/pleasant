@@ -12,7 +12,7 @@ pub trait Producer<T: StorageType> {
     fn prepare(&self, builder: &mut ComputeGraphBuilder) -> Result<Buffer<T>>;
 }
 
-/// Resolve dependencies before preparing this operation in the same graph.
+/// resolve dependencies before preparing this operation in the same graph
 pub(crate) struct OperationProducer<'a, I: InputShape, F> {
     pub(crate) inputs: I::Sources<'a>,
     pub(crate) compile: F,
@@ -31,7 +31,7 @@ where
     }
 }
 
-/// Cloning a source preserves its key, even if the original stream is dropped.
+/// cloning a source preserves its key, even if the original stream is dropped
 #[derive(Clone, Copy)]
 pub struct ProducerId<T> {
     key: u64,
@@ -57,7 +57,7 @@ impl<T> ProducerId<T> {
 
 #[derive(Clone)]
 pub enum Source<'a, T: StorageType> {
-    /// data that already exists on the GPU
+    /// data that already exists on the gpu
     Buffer(&'a Buffer<T>),
     /// data that will be produced by another computation
     /// when we compile the graph

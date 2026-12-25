@@ -4,7 +4,7 @@ use std::{marker::PhantomData, rc::Rc};
 use crate::{
     Buffer, CompiledPipeline, Gpu, InputShape,
     compiled::{CompiledOperation, Kernel},
-    input::{InputSignature, InputSlot},
+    input::{InputSignature, InputSlot, ZipInputs},
     ir::{Graph, Node, TypedNode},
     shape::{IntoShape, Shape},
     types::{GpuType, StorageType},
@@ -52,6 +52,23 @@ impl<I: InputShape, O: Shape> Pipeline<I, O>
 where
     O::Ids: Clone,
 {
+    pub(crate) fn join<J: InputShape, P: Shape>(
+        &self,
+        right: &Pipeline<J, P>,
+    ) -> Pipeline<I::Joined, (O, P)>
+    where
+        I: ZipInputs<J>,
+    {
+        let graph = Rc::new(self.graph.as_ref().clone());
+        // todo: reuse binding slots when both branches read the same buffer in the same way
+        let roots = graph.import(&right.graph, &right.roots, I::INPUTS.len() as u32);
+        Pipeline {
+            graph,
+            roots: (self.roots.clone(), roots),
+            marker: PhantomData,
+        }
+    }
+
     fn append<T: InputSlot>(&self) -> Pipeline<I::Appended<T>, (O, T)>
     where
         I::Appended<T>: InputShape,

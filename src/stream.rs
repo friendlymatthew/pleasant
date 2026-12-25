@@ -229,31 +229,62 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     ) -> Stream<'a, R::Shape, L> {
         Stream::new(self.gpu, self.inputs.clone(), self.expression.map(f))
     }
-}
 
-impl<'a, L: Length> Stream<'a, bool, L> {
-    /// compact the positions of true flags in input order
-    ///
-    /// the output has the input capacity and a gpu-resident count
+    /// retain matching elements in input order without reading the count on the host
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
-    /// use pleasant::{Buffer, Dynamic, Gpu};
+    /// use pleasant::{Buffer, Gpu};
     ///
     /// let gpu = Gpu::new()?;
-    /// let input = Buffer::from_slice(&gpu, &[10u32, 20, 30])?;
-    /// let graph = input.iter().map(|x| x.gt(10)).indices().compile()?;
+    /// let values = Buffer::from_slice(&gpu, &[1u32, 20, 3, 40])?;
+    /// let graph = values.iter().filter(|x| x.gt(10)).map(|x| x * 2).compile()?;
     ///
-    /// let positions: Buffer<u32, Dynamic> = graph.run()?;
+    /// assert_eq!(graph.run()?.to_vec()?, [40, 80]);
     ///
-    /// assert_eq!(positions.capacity(), 3);
-    /// assert_eq!(positions.read_len()?, 2);
-    /// assert_eq!(positions.to_vec()?, [1, 2]);
+    /// values.copy_from_slice(&[1, 2, 3, 4])?;
+    /// assert!(graph.run()?.to_vec()?.is_empty());
     /// # Ok(())
     /// # }
     /// ```
-    pub fn indices(&self) -> Stream<'a, u32, Dynamic> {
-        self.materialized().defer(crate::indices::Indices)
+    ///
+    /// enumerate before filtering to keep original positions
+    ///
+    /// ```
+    /// # fn main() -> anyhow::Result<()> {
+    /// use pleasant::{Buffer, Gpu};
+    ///
+    /// let gpu = Gpu::new()?;
+    /// let flags = Buffer::from_slice(&gpu, &[false, true, true])?;
+    /// let graph = flags.iter()
+    ///     .enumerate()
+    ///     .filter(|(_, flag)| flag)
+    ///     .map(|(i, _)| i)
+    ///     .compile()?;
+    ///
+    /// assert_eq!(graph.run()?.to_vec()?, [1, 2]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn filter<'e>(
+        &'e self,
+        predicate: impl FnOnce(O::View<'e>) -> Expr<'e, bool>,
+    ) -> Stream<'a, O, Dynamic> {
+        let flags = Input::from_source::<bool>(self.map(predicate).lookup_source());
+        let positions = Input::deferred(Rc::new([flags]), crate::indices::Indices);
+        let mut inputs = vec![positions];
+
+        let slots = self
+            .inputs
+            .iter()
+            .map(|input| {
+                let slot = input.as_lookup().intern(&mut inputs);
+
+                (slot, input.binding())
+            })
+            .collect::<Vec<_>>();
+
+        Stream::new(self.gpu, inputs.into(), self.expression.filtered(&slots))
     }
 }
 
@@ -342,43 +373,6 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
         let id = *self.lookup_id.get_or_init(ProducerId::new);
 
         Source::deferred(id, self.inputs.clone(), self.expression.clone())
-    }
-
-    // reuse a single source when an operation needs stored values
-    fn materialized(&self) -> Self {
-        Self::new(
-            self.gpu,
-            Rc::new([Input::from_source::<O>(self.lookup_source())]),
-            Expression::new(),
-        )
-    }
-
-    /// retain matching elements in input order without reading the count on the host
-    ///
-    /// ```
-    /// # fn main() -> anyhow::Result<()> {
-    /// use pleasant::{Buffer, Gpu};
-    ///
-    /// let gpu = Gpu::new()?;
-    /// let values = Buffer::from_slice(&gpu, &[1u32, 20, 3, 40])?;
-    /// let graph = values.iter().filter(|x| x.gt(10)).map(|x| x * 2).compile()?;
-    ///
-    /// assert_eq!(graph.run()?.to_vec()?, [40, 80]);
-    ///
-    /// values.copy_from_slice(&[1, 2, 3, 4])?;
-    /// assert!(graph.run()?.to_vec()?.is_empty());
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn filter(
-        &self,
-        predicate: impl for<'e> FnOnce(Expr<'e, O>) -> Expr<'e, bool>,
-    ) -> Stream<'a, O, Dynamic> {
-        let values = self.materialized();
-        let positions = values.map(predicate).indices();
-
-        // all selected positions are valid by construction
-        positions.gather(&values, O::zeroed())
     }
 
     /// prepare this output in a fresh graph or use [`Compile`] to share work across outputs

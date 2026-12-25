@@ -37,10 +37,6 @@ impl<T: StorageType> Expression<T> {
         Self { graph, roots }
     }
 
-    pub(crate) fn is_identity(&self) -> bool {
-        matches!(self.graph.get_node(self.roots).node, Node::Arg(0))
-    }
-
     pub(crate) fn kernel(&self, inputs: Vec<InputBinding>) -> Kernel {
         wgsl::emit_map::<T>(self.transform(inputs), 256)
     }
@@ -52,6 +48,10 @@ impl<T: StorageType> Expression<T> {
 }
 
 impl<T: StorageType> Operation<T> for Expression<T> {
+    fn is_identity(&self) -> bool {
+        matches!(self.graph.get_node(self.roots).node, Node::Arg(0))
+    }
+
     fn prepare(&self, gpu: &Gpu, input: &[BoundInput<'_>], output: &Buffer<T>) -> Result<Commands> {
         let kernel = self
             .kernel(BoundInput::signature(input))
@@ -74,6 +74,32 @@ impl<O: GpuType> Expression<O> {
 }
 
 impl<O: Shape> Expression<O> {
+    // slot zero holds original positions, and every original input becomes a lookup
+    pub(crate) fn filtered(&self, slots: &[(usize, InputBinding)]) -> Self {
+        let graph = Rc::new(Graph::new());
+        let position = graph.input::<u32>(0).id();
+
+        let roots = graph.import_with(&self.graph, &self.roots, |node| match node {
+            Node::Index => Node::Arg(0),
+            Node::Arg(i) => {
+                let (slot, binding) = slots[i as usize];
+
+                match binding {
+                    InputBinding::Element(_) => Node::Load {
+                        length: graph.input::<u32>(slot as u32).id(),
+                        index: position,
+                        fallback: None,
+                    },
+                    InputBinding::Buffer(_) => Node::Arg(slot as u32),
+                    _ => unreachable!("dynamic slots are assigned during binding"),
+                }
+            }
+            node => node,
+        });
+
+        Self { graph, roots }
+    }
+
     pub(crate) fn map<'a, R: IntoShape>(
         &'a self,
         f: impl FnOnce(O::View<'a>) -> R,

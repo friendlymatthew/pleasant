@@ -16,7 +16,7 @@ pub struct BufferExpr<'a, T: StorageType> {
 }
 
 impl<'a, T: StorageType> BufferExpr<'a, T> {
-    /// the number of elements in this nonempty lookup buffer
+    /// the number of elements in the live portion of this lookup buffer
     #[allow(clippy::len_without_is_empty)]
     pub fn len(self) -> Expr<'a, u32> {
         Expr::from_id(self.graph, self.length)
@@ -50,7 +50,7 @@ impl<'a, T: StorageType> OptionExpr<'a, T> {
             Node::Load {
                 length: self.buffer.length,
                 index: self.index,
-                fallback,
+                fallback: Some(fallback),
             },
         )
     }

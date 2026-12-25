@@ -88,6 +88,13 @@ impl<'a> Input<'a> {
         }
     }
 
+    pub(crate) fn as_lookup(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            binding: InputBinding::Buffer(self.binding.ty()),
+        }
+    }
+
     pub(crate) fn intern(self, inputs: &mut Vec<Self>) -> usize {
         if let Some(slot) = inputs
             .iter()

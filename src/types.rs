@@ -93,7 +93,7 @@ impl Signed for f32 {}
 /// }
 /// ```
 pub trait StorageType:
-    GpuType + bytemuck::Zeroable + bytemuck::NoUninit + bytemuck::CheckedBitPattern + Into<Lit>
+    GpuType + bytemuck::NoUninit + bytemuck::CheckedBitPattern + Into<Lit>
 {
 }
 

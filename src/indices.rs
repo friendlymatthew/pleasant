@@ -67,7 +67,12 @@ mod tests {
 
         for n in [0usize, 1, 31, 32, 33, 8193, 65537] {
             let flags = Buffer::<bool>::zeros(&gpu, n)?;
-            let graph = flags.iter().indices().compile()?;
+            let graph = flags
+                .iter()
+                .enumerate()
+                .filter(|(_, flag)| flag)
+                .map(|(i, _)| i)
+                .compile()?;
 
             assert_eq!(flags.capacity(), flags.len());
 
@@ -91,6 +96,112 @@ mod tests {
                 assert_eq!(positions.to_vec()?, expected);
             }
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn original_positions_reuse_the_compaction_output() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = Buffer::from_slice(&gpu, &[false, true, false, true])?;
+
+        let positions = input
+            .iter()
+            .enumerate()
+            .filter(|(_, flag)| flag)
+            .map(|(i, _)| i);
+        let graph = positions.compile()?;
+
+        // one word scan and one scatter, with no predicate or output copy
+        assert_eq!(graph.dispatch_count(), 2);
+        assert_eq!(graph.run()?.to_vec()?, [1, 3]);
+
+        let indices = Buffer::from_slice(&gpu, &[1u32, 0, 2])?;
+        let lookup = indices.iter().gather(&positions, 99);
+        let shared = (lookup, positions).compile()?;
+
+        assert_eq!(shared.dispatch_count(), 3);
+
+        let (values, positions) = shared.run()?;
+
+        assert_eq!(values.to_vec()?, [3, 1, 99]);
+        assert_eq!(positions.to_vec()?, [1, 3]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn zipped_array_filter_fuses_maps_and_distinguishes_both_indices() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let left = Buffer::from_slice(&gpu, &[1u32, 4, 2, 7])?;
+        let right = Buffer::from_slice(&gpu, &[3u32, 5, 4, 3])?;
+
+        let graph = left
+            .iter()
+            .map(|x| x * 2)
+            .zip(&right.iter())
+            .map(|(x, y)| [x, y])
+            .enumerate()
+            .filter(|(_, [x, y])| x.gt(y))
+            .enumerate()
+            .map(|(rank, (i, [x, y]))| (rank, i, x - y))
+            .map(|(rank, i, delta)| rank * 1000 + i * 100 + delta)
+            .compile()?;
+
+        // predicate, word scan, scatter and one fused output shader
+        assert_eq!(graph.dispatch_count(), 4);
+        assert_eq!(graph.run()?.to_vec()?, [103, 1311]);
+
+        left.copy_from_slice(&[0; 4])?;
+        assert!(graph.run()?.to_vec()?.is_empty());
+
+        left.copy_from_slice(&[3; 4])?;
+        assert_eq!(graph.run()?.to_vec()?, [3, 1101, 2202, 3303]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn filtered_lookups_preserve_table_lengths_and_guarded_reads() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = Buffer::from_slice(&gpu, &[2u32, 0, 7, 1])?;
+        let table = Buffer::from_slice(&gpu, &[5u32, 8])?;
+
+        let selected = input
+            .iter()
+            .with_buffer(&table)
+            .filter(|(i, t)| t.get(i).unwrap_or(99).gt(5));
+        let values = selected.map(|(i, t)| t.get(i).unwrap_or(10) + t.len());
+        let graph = values.filter(|x| x.gt(10)).reduce(SumU32).compile()?;
+
+        assert_eq!(graph.run()?.to_vec()?, [24]);
+
+        table.copy_from_slice(&[11, 12])?;
+        assert_eq!(graph.run()?.to_vec()?, [51]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn filtering_validates_zip_even_when_only_the_index_survives() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let flags = Buffer::from_slice(&gpu, &[true, false])?;
+        let other = Buffer::from_slice(&gpu, &[1u32])?;
+
+        let positions = flags
+            .iter()
+            .zip(&other.iter())
+            .enumerate()
+            .filter(|(_, (flag, _))| flag)
+            .map(|(i, _)| i);
+
+        assert!(
+            positions
+                .compile()
+                .unwrap_err()
+                .to_string()
+                .contains("equal lengths")
+        );
 
         Ok(())
     }
@@ -242,7 +353,7 @@ mod tests {
         let input = Buffer::<u32>::zeros(&gpu, 8201)?;
 
         let live = input.iter().filter(|x| x.ne(0));
-        let indices = live.map(|x| x.eq(2)).indices();
+        let indices = live.enumerate().filter(|(_, x)| x.eq(2)).map(|(i, _)| i);
         let second = live.filter(|x| x.eq(2));
         let previous = live.find_previous(monoid::MaxU32, |a, b| a.gt(b));
         let graph = (indices, second, previous).compile()?;

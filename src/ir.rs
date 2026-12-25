@@ -103,7 +103,8 @@ pub enum Node {
     Load {
         length: NodeId,
         index: NodeId,
-        fallback: NodeId,
+        // compacted positions are already in bounds
+        fallback: Option<NodeId>,
     },
     Index,
     Lit(Lit),
@@ -145,7 +146,7 @@ impl Node {
             } => Self::Load {
                 length: map(length),
                 index: map(index),
-                fallback: map(fallback),
+                fallback: fallback.map(map),
             },
             Self::Cast { arg } => Self::Cast { arg: map(arg) },
             Self::Unary { op, arg } => Self::Unary { op, arg: map(arg) },
@@ -297,16 +298,29 @@ impl Graph {
 
     /// import reachable nodes using the merged binding slots
     pub(crate) fn import<R: Remap>(&self, other: &Graph, roots: &R, slots: &[usize]) -> R {
+        self.import_with(other, roots, |node| match node {
+            Node::Arg(index) => Node::Arg(slots[index as usize] as u32),
+            node => node,
+        })
+    }
+
+    pub(crate) fn import_with<R: Remap>(
+        &self,
+        other: &Graph,
+        roots: &R,
+        mut rewrite: impl FnMut(Node) -> Node,
+    ) -> R {
         let live = other.reachable_roots(roots);
         let mut ids = vec![None; live.len()];
         for (id, mut item) in other.iter() {
             if !live[id.index()] {
                 continue;
             }
-            item.node = match item.node {
-                Node::Arg(index) => Node::Arg(slots[index as usize] as u32),
-                node => node.map_operands(|arg| ids[arg.index()].expect("operand precedes user")),
-            };
+            let node = item
+                .node
+                .map_operands(|arg| ids[arg.index()].expect("operand precedes user"));
+            item.node = rewrite(node);
+
             ids[id.index()] = Some(self.push_node(item));
         }
         roots.remap(&mut |root| ids[root.index()].expect("root was imported"))

@@ -53,6 +53,10 @@ pub(crate) enum OutputLength {
 
 /// prepare one stage after its input buffers and destination are known
 pub(crate) trait Operation<T: StorageType> {
+    fn is_identity(&self) -> bool {
+        false
+    }
+
     fn output_length(&self) -> OutputLength {
         OutputLength::Inherit
     }
@@ -170,6 +174,10 @@ impl ComputeGraphBuilder {
         operation: &impl Operation<T>,
         destination: Option<&Buffer<T>>,
     ) -> Result<Buffer<T>> {
+        let reuse_first = destination.is_none()
+            && operation.is_identity()
+            && matches!(inputs[0].source(), Source::Deferred(_));
+
         let resolved = inputs
             .iter()
             .map(|input| Ok((self.resolve(input.source())?, input.binding())))
@@ -181,6 +189,12 @@ impl ComputeGraphBuilder {
                 .all(|input| Some(input.raw) != self.destination.as_ref()),
             "a stream requires distinct input and output buffers"
         );
+
+        // a projection such as the original filter positions needs no copy
+        // keep the validation above even for unused zip and lookup inputs
+        if reuse_first {
+            return resolved[0].0.typed();
+        }
 
         let (expected, count) = match operation.output_length() {
             OutputLength::Inherit => (inputs[0].len, resolved[0].0.count.clone()),

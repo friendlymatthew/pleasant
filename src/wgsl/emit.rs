@@ -224,18 +224,19 @@ fn emit_body(graph: &Graph, root: NodeId) -> (String, bool) {
             let dst = id.index();
             let input = storage::input_name("input", binding as usize);
             let index = emit_operand(graph, index);
-            let fallback = emit_operand(graph, fallback);
+            let load = storage::load(node.ty, &input, &index);
 
-            // select evaluates both operands, so guard the actual storage read
-            writeln!(source, "    var v{dst} = {fallback};").unwrap();
-            writeln!(source, "    if {index} < arg{binding} {{").unwrap();
-            writeln!(
-                source,
-                "        v{dst} = {};",
-                storage::load(node.ty, &input, &index)
-            )
-            .unwrap();
-            writeln!(source, "    }}").unwrap();
+            if let Some(fallback) = fallback {
+                let fallback = emit_operand(graph, fallback);
+
+                // select evaluates both operands, so guard the actual storage read
+                writeln!(source, "    var v{dst} = {fallback};").unwrap();
+                writeln!(source, "    if {index} < arg{binding} {{").unwrap();
+                writeln!(source, "        v{dst} = {load};").unwrap();
+                writeln!(source, "    }}").unwrap();
+            } else {
+                writeln!(source, "    let v{dst} = {load};").unwrap();
+            }
         } else if let Some(expression) = emit_node(graph, node) {
             writeln!(source, "    let v{} = {expression};", id.index()).unwrap();
         }

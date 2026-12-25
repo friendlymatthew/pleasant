@@ -290,3 +290,22 @@ fn with_stream_materializes_structs_once_and_fuses_lookup_into_reduction() -> Re
 
     Ok(())
 }
+
+#[test]
+fn gather_structs_fuses_field_access_and_uses_typed_fallback() -> Result<()> {
+    let gpu = Gpu::new()?;
+    let points = [Point { x: 3.0, y: 4.0 }, Point { x: 1.0, y: 2.0 }];
+    let values = Buffer::from_slice(&gpu, &points)?;
+    let indices = Buffer::from_slice(&gpu, &[1u32, 2, 0])?;
+
+    let graph = indices
+        .iter()
+        .gather(&values.iter(), Point { x: 2.0, y: 2.0 })
+        .map(distance_squared)
+        .compile()?;
+
+    assert_eq!(graph.dispatch_count(), 1);
+    assert_eq!(graph.run()?.to_vec()?, [5.0, 8.0, 25.0]);
+
+    Ok(())
+}

@@ -227,6 +227,36 @@ impl<'a, O: Shape> Stream<'a, O> {
     }
 }
 
+impl<'a> Stream<'a, u32> {
+    /// read one value per index, preserving order and duplicates
+    ///
+    /// the source must be nonempty and out-of-bounds indices yield the fallback
+    /// indexed reads share the same materialization as [`Stream::with_stream`]
+    ///
+    /// ```
+    /// # fn main() -> anyhow::Result<()> {
+    /// use pleasant::{Buffer, Gpu};
+    ///
+    /// let gpu = Gpu::new()?;
+    /// let values = Buffer::from_slice(&gpu, &[2u32, 3, 4])?;
+    /// let indices = Buffer::from_slice(&gpu, &[2u32, 0, 5, 2])?;
+    ///
+    /// let squares = values.iter().map(|x| x * x);
+    /// let graph = indices.iter().gather(&squares, 99).compile()?;
+    ///
+    /// assert_eq!(graph.run()?.to_vec()?, [16, 4, 99, 16]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn gather<'b, T: StorageType>(&self, values: &Stream<'b, T>, fallback: T) -> Stream<'b, T>
+    where
+        'a: 'b,
+    {
+        self.with_stream(values)
+            .map(|(index, table)| table.get(index).unwrap_or(fallback))
+    }
+}
+
 impl<'a, T: StorageType + Integer> Stream<'a, T> {
     /// convert each integer inside the next shader without a separate dispatch
     ///
@@ -664,6 +694,76 @@ mod tests {
             .map(|((i, a), b)| i + a.get(i).unwrap_or(10u32) + b.get(i).unwrap_or(20u32));
         assert_eq!(values.inputs.len(), 2);
         assert_eq!(values.run()?.to_vec()?, [1, 2, 33]);
+        Ok(())
+    }
+
+    #[test]
+    fn gather_preserves_order_and_checks_packed_logical_length_on_replay() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let values = Buffer::from_slice(&gpu, &[10u8, 20, 30])?;
+        let indices = Buffer::from_slice(&gpu, &[2u32, 0, 2, 3, u32::MAX])?;
+
+        let graph = indices.iter().gather(&values.iter(), 99).compile()?;
+        let output = graph.run()?;
+
+        assert_eq!(graph.dispatch_count(), 1);
+        assert_eq!(output.to_vec()?, [30, 10, 30, 99, 99]);
+
+        indices.copy_from_slice(&[1, 2, 0, 1, 0])?;
+        values.copy_from_slice(&[4, 5, 6])?;
+        graph.run()?;
+
+        assert_eq!(output.to_vec()?, [5, 6, 4, 5, 4]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn gather_shares_a_mapped_source_and_fuses_into_reduction() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let values = Buffer::from_slice(&gpu, &[2u32, 3, 4])?;
+        let indices = Buffer::from_slice(&gpu, &[0u32, 1, 2])?;
+
+        let squares = values.iter().map(|x| x * x);
+        let current = indices.iter().gather(&squares, 0);
+        let next = indices.iter().map(|i| i + 1).gather(&squares, 1);
+
+        let graph = current
+            .zip(&next)
+            .map(|(a, b)| a + b)
+            .reduce(monoid::SumU32)
+            .compile()?;
+
+        // one materialization and one fused reduction
+        assert_eq!(graph.dispatch_count(), 2);
+        assert_eq!(graph.run()?.to_vec()?, [55]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn gather_reuses_scan_output_and_accepts_empty_indices() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let values = Buffer::from_slice(&gpu, &[2i32, -3, 5])?;
+        let indices = Buffer::from_slice(&gpu, &[2u32, 0, 1, 3])?;
+        let empty = Buffer::<u32>::zeros(&gpu, 0)?;
+
+        let sums = values.iter().inclusive_prefix_scan(monoid::SumI32);
+        let selected = indices.iter().gather(&sums, -99);
+        let graph = (sums, selected).compile()?;
+
+        assert_eq!(graph.dispatch_count(), 2);
+
+        let (_, output) = graph.run()?;
+
+        assert_eq!(output.to_vec()?, [4, 2, -1, -99]);
+
+        let graph = empty.iter().gather(&values.iter(), 0).compile()?;
+
+        assert_eq!(graph.dispatch_count(), 0);
+        assert!(graph.run()?.is_empty());
+        assert!(indices.iter().gather(&empty.iter(), 0).compile().is_err());
+
         Ok(())
     }
 

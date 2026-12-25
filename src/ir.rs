@@ -104,6 +104,9 @@ pub enum Node {
     },
     Index,
     Lit(Lit),
+    Cast {
+        arg: NodeId,
+    },
     Unary {
         op: UnOp,
         arg: NodeId,
@@ -133,6 +136,7 @@ impl Node {
                 index: map(index),
                 fallback: map(fallback),
             },
+            Self::Cast { arg } => Self::Cast { arg: map(arg) },
             Self::Unary { op, arg } => Self::Unary { op, arg: map(arg) },
             Self::Binary { op, lhs, rhs } => Self::Binary {
                 op,

@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fmt::Write};
 
 use crate::{
     input::InputBinding,
-    ir::{BinOp, Graph, Lit, Node, NodeId, UnOp},
+    ir::{BinOp, Graph, Lit, Node, NodeId, TypedNode, UnOp},
     layout::KernelLayout,
     types::Type,
 };
@@ -82,12 +82,28 @@ fn emit_unary(op: UnOp, arg: &str) -> String {
     }
 }
 
-fn emit_node(graph: &Graph, node: Node) -> Option<String> {
+fn emit_integer_cast(arg: String, from: Type, to: Type) -> String {
+    // packed integers are already zero-extended to u32 in the shader
+    let value = if emit_type(from) == emit_type(to) {
+        arg
+    } else {
+        format!("bitcast<{}>({arg})", emit_type(to))
+    };
+    if let Some(bits) = to.packed_bits()
+        && bits < from.packed_bits().unwrap_or(32)
+    {
+        return format!("({value} & {}u)", (1u32 << bits) - 1);
+    }
+    value
+}
+
+fn emit_node(graph: &Graph, TypedNode { ty, node }: TypedNode) -> Option<String> {
     let operand = |id| emit_operand(graph, id);
 
     match node {
         Node::Arg(_) | Node::Index | Node::Lit(_) => None,
         Node::Load { .. } => unreachable!("loads require a guarded statement"),
+        Node::Cast { arg } => Some(emit_integer_cast(operand(arg), graph.get_node(arg).ty, ty)),
         Node::Unary { op, arg } => {
             let value = emit_unary(op, &operand(arg));
             let Some(bits) = graph.get_node(arg).ty.packed_bits() else {
@@ -175,7 +191,7 @@ fn emit_body(graph: &Graph, root: NodeId) -> (String, bool) {
             )
             .unwrap();
             writeln!(source, "    }}").unwrap();
-        } else if let Some(expression) = emit_node(graph, node.node) {
+        } else if let Some(expression) = emit_node(graph, node) {
             writeln!(source, "    let v{} = {expression};", id.index()).unwrap();
         }
     }

@@ -170,6 +170,23 @@ impl<'a> std::ops::Not for Expr<'a, bool> {
     }
 }
 
+impl<'a, T: Integer> Expr<'a, T> {
+    /// convert an integer with the same semantics as a rust integer cast
+    /// narrowing keeps the low bits and changing signedness preserves the bit pattern
+    ///
+    /// ```compile_fail,E0277
+    /// fn invalid(input: pleasant::Expr<'_, u32>) {
+    ///     let _ = input.cast::<bool>();
+    /// }
+    /// ```
+    pub fn cast<U: Integer>(self) -> Expr<'a, U> {
+        if T::TYPE == U::TYPE {
+            return Expr::from_id(self.graph, self.id);
+        }
+        Expr::new(self.graph, Node::Cast { arg: self.id })
+    }
+}
+
 /// bit counts preserve the input type, including signedness, as in WGSL
 ///
 /// ```compile_fail,E0599

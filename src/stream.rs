@@ -3,6 +3,7 @@ use crate::{
     graph::{ComputeGraphBuilder, Operation},
     input::Input,
     shape::{IntoShape, Shape},
+    types::Integer,
 };
 use anyhow::{Result, ensure};
 use std::rc::Rc;
@@ -177,6 +178,36 @@ impl<'a, O: Shape> Stream<'a, O> {
             inputs: self.inputs.clone(),
             expression: self.expression.map(f),
         }
+    }
+}
+
+impl<'a, T: StorageType + Integer> Stream<'a, T> {
+    /// convert each integer inside the next shader without a separate dispatch
+    ///
+    /// ```
+    /// # fn main() -> anyhow::Result<()> {
+    /// use pleasant::{Gpu, monoid::SumU32};
+    /// let gpu = Gpu::new()?;
+    /// let bytes = gpu.upload(&[200u8, 100])?;
+    /// let graph = bytes.iter().cast::<u32>().reduce(SumU32).compile()?;
+    /// assert_eq!(graph.run()?.readback()?, [300]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// fn invalid(input: &pleasant::Buffer<u32>) {
+    ///     let _ = input.iter().cast::<f32>();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0599
+    /// fn invalid(input: &pleasant::Buffer<f32>) {
+    ///     let _ = input.iter().map(|x| x.cast::<u32>());
+    /// }
+    /// ```
+    pub fn cast<U: StorageType + Integer>(&self) -> Stream<'a, U> {
+        self.map(|x| x.cast::<U>())
     }
 }
 
@@ -424,6 +455,88 @@ mod tests {
     use crate::monoid;
 
     use super::*;
+
+    #[test]
+    fn integer_casts_match_rust_at_width_and_sign_boundaries() -> Result<()> {
+        let gpu = Gpu::new()?;
+        macro_rules! check {
+            ($values:expr) => {{
+                let values = $values;
+                let input = gpu.upload(&values)?;
+                let stream = input.iter();
+                let graph = (
+                    stream.cast::<u8>(),
+                    stream.cast::<u16>(),
+                    stream.cast::<u32>(),
+                    stream.cast::<i32>(),
+                )
+                    .compile()?;
+                let (bytes, halves, unsigned, signed) = graph.run()?;
+                assert_eq!(bytes.readback()?, values.map(|x| x as u8));
+                assert_eq!(halves.readback()?, values.map(|x| x as u16));
+                assert_eq!(unsigned.readback()?, values.map(|x| x as u32));
+                assert_eq!(signed.readback()?, values.map(|x| x as i32));
+            }};
+        }
+        check!([0u8, 1, 127, 128, 255]);
+        check!([0u16, 255, 256, 32768, 65535]);
+        check!([
+            0u32,
+            255,
+            256,
+            65535,
+            65536,
+            0x7fff_ffff,
+            0x8000_0000,
+            u32::MAX
+        ]);
+        check!([i32::MIN, -65537, -256, -1, 0, 1, i32::MAX]);
+        Ok(())
+    }
+
+    #[test]
+    fn narrowing_takes_effect_before_fused_arithmetic_and_zip() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let values = [-1i32, 256, 511, 65537, i32::MIN];
+        let input = gpu.upload(&values)?;
+        let base = gpu.upload(&[1000u32; 5])?;
+        let narrowed = input.iter().map(|x| (x.cast::<u8>() + 1).cast::<u32>());
+        let graph = base.iter().zip(&narrowed).map(|(x, y)| x + y).compile()?;
+        assert_eq!(graph.dispatch_count(), 1);
+        assert_eq!(graph.run()?.readback()?, [1000, 1001, 1000, 1002, 1001]);
+        Ok(())
+    }
+
+    #[test]
+    fn widening_fuses_into_reduction_and_replays() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let bytes = gpu.upload(&[255u8, 1, 2])?;
+        let graph = bytes
+            .iter()
+            .cast::<u32>()
+            .reduce(monoid::SumU32)
+            .compile()?;
+        assert_eq!(graph.dispatch_count(), 1);
+        assert_eq!(graph.run()?.readback()?, [258]);
+        bytes.write(&[255, 255, 255])?;
+        assert_eq!(graph.run()?.readback()?, [765]);
+        Ok(())
+    }
+
+    #[test]
+    fn signed_cast_fuses_into_scan_and_identity_cast_reuses_its_output() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = gpu.upload(&[1u32, u32::MAX, u32::MAX, 2])?;
+        let graph = input
+            .iter()
+            .cast::<i32>()
+            .inclusive_prefix_scan(monoid::SumI32)
+            .cast::<i32>()
+            .compile()?;
+        assert_eq!(graph.dispatch_count(), 1);
+        assert_eq!(graph.run()?.readback()?, [1, 0, -1, 1]);
+        Ok(())
+    }
 
     #[test]
     fn zip_remaps_shared_inputs_in_reverse_order() -> Result<()> {

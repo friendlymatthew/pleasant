@@ -31,6 +31,42 @@ pub(crate) fn checked_block_size(workgroup_size: u32, items_per_thread: u32) -> 
 }
 
 impl Kernel {
+    fn needs_lengths(&self) -> bool {
+        self.inputs.iter().any(|ty| ty.packed_bits().is_some())
+    }
+
+    fn pipeline_layout(&self, device: &wgpu::Device, label: &str) -> wgpu::PipelineLayout {
+        use wgpu::BufferBindingType::{Storage, Uniform};
+
+        let entries = self
+            .inputs
+            .iter()
+            .map(|_| Storage { read_only: true })
+            .chain(self.outputs.iter().map(|_| Storage { read_only: false }))
+            .chain(self.needs_lengths().then_some(Uniform))
+            .enumerate()
+            .map(|(binding, ty)| wgpu::BindGroupLayoutEntry {
+                binding: binding as u32,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            })
+            .collect::<Vec<_>>();
+        let group = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(label),
+            entries: &entries,
+        });
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&group)],
+            ..Default::default()
+        })
+    }
+
     pub(crate) fn block_size(&self) -> u32 {
         checked_block_size(self.workgroup_size, self.items_per_thread) / self.blocks_per_workgroup
     }
@@ -92,7 +128,7 @@ impl CompiledKernel {
 
         // Packed words include padding. Supply the dispatch and logical input lengths.
         let params_buffer;
-        if input.iter().any(|item| item.ty.packed_bits().is_some()) {
+        if self.kernel.needs_lengths() {
             use wgpu::util::DeviceExt;
 
             let mut lengths = vec![u32::try_from(len)?];
@@ -137,10 +173,12 @@ impl CompiledKernel {
         })
         .with_context(|| format!("failed to create shader module for {label}"))?;
 
+        let layout = capture_errors(device, || kernel.pipeline_layout(device, label))
+            .with_context(|| format!("failed to create pipeline layout for {label}"))?;
         let pipeline = capture_errors(device, || {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(label),
-                layout: None,
+                layout: Some(&layout),
                 module: &module,
                 entry_point: Some("main"),
                 compilation_options: Default::default(),

@@ -318,6 +318,21 @@ mod tests {
     }
 
     #[test]
+    fn packed_lookup_retains_unused_and_length_only_bindings() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = gpu.upload(&[4u32, 5])?;
+        let table = gpu.upload(&[1u8, 2, 3])?;
+        let pipeline = Pipeline::<u32>::new().with_buffer::<u8>();
+
+        let lengths = pipeline.map(|(_, b)| b.len()).compile(&gpu)?;
+        let unused = pipeline.map(|(x, _)| x).compile(&gpu)?;
+
+        assert_eq!(lengths.run((&input, &table))?.readback()?, [3, 3]);
+        assert_eq!(unused.run((&input, &table))?.readback()?, [4, 5]);
+        Ok(())
+    }
+
+    #[test]
     fn packed_lookup_excludes_tail_padding() -> Result<()> {
         let gpu = Gpu::new()?;
         let indices = gpu.upload(&[0u32, 2, 3, 4, u32::MAX])?;

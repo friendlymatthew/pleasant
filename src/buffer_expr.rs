@@ -349,4 +349,69 @@ mod tests {
         assert!(lookup(&Buffer::zeros(&gpu, 0)?).is_err());
         Ok(())
     }
+
+    #[derive(Clone, Copy, Debug, PartialEq, crate::GpuStruct)]
+    #[repr(C)]
+    struct Entry {
+        id: u32,
+        depth: i32,
+        weight: f32,
+    }
+
+    #[test]
+    fn mixed_fields_indexed_reads_and_struct_literals() -> Result<()> {
+        let gpu = Gpu::new()?;
+
+        let a = Entry {
+            id: 7,
+            depth: -3,
+            weight: 0.25,
+        };
+
+        let b = Entry {
+            id: 9,
+            depth: 5,
+            weight: 1.25,
+        };
+
+        let fallback = Entry {
+            id: 0,
+            depth: i32::MIN,
+            weight: -1.0,
+        };
+
+        let table = Buffer::from_slice(&gpu, &[a, b])?;
+        let indices = Buffer::from_slice(&gpu, &[1u32, 2, 0])?;
+
+        let entries = indices
+            .iter()
+            .with_buffer(&table)
+            .map(|(i, t)| t.get(i).unwrap_or(fallback));
+
+        assert_eq!(entries.compile()?.run()?.to_vec()?, [b, fallback, a]);
+
+        let graph = entries
+            .map(|e| {
+                let shifted = Entry::expr(e.id + 1, e.depth, e.weight + 1.0);
+
+                (e.ne(fallback) & !e.eq(b)).select(shifted, fallback)
+            })
+            .compile()?;
+
+        assert_eq!(graph.dispatch_count(), 1);
+        assert_eq!(
+            graph.run()?.to_vec()?,
+            [
+                fallback,
+                fallback,
+                Entry {
+                    id: 8,
+                    depth: -3,
+                    weight: 1.25
+                }
+            ]
+        );
+
+        Ok(())
+    }
 }

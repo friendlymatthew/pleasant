@@ -352,4 +352,44 @@ mod tests {
         }
         Ok(())
     }
+
+    struct Any;
+
+    impl Monoid for Any {
+        type Element = bool;
+
+        fn identity(&self) -> bool {
+            false
+        }
+
+        fn combine<'a>(&self, a: Expr<'a, bool>, b: Expr<'a, bool>) -> Expr<'a, bool> {
+            a | b
+        }
+    }
+
+    #[test]
+    fn packed_search_crosses_summary_words() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let mut data = vec![false; 4099];
+
+        for i in [1, 32, 1031, 4000] {
+            data[i] = true;
+        }
+
+        let input = Buffer::from_slice(&gpu, &data)?;
+        let graph = input.iter().find_previous(Any, |flag, _| flag).compile()?;
+        let result = graph.run()?.to_vec()?;
+
+        let mut previous = u32::MAX;
+
+        for (i, flag) in data.into_iter().enumerate() {
+            assert_eq!(result[i], previous, "at {i}");
+
+            if flag {
+                previous = i as u32;
+            }
+        }
+
+        Ok(())
+    }
 }

@@ -10,11 +10,20 @@ use wgpu::BufferUsages;
 
 /// a fixed-length gpu buffer shared by its handles and compiled graphs
 ///
-/// ```compile_fail,E0277
+/// `Buffer<bool>` stores 32 flags per gpu word, starting with the least significant bit
+/// lengths, indices and host slices always refer to individual flags
+///
+/// ```
+/// # fn main() -> anyhow::Result<()> {
 /// use pleasant::{Buffer, Gpu};
-/// fn invalid(gpu: &Gpu) {
-///     let _ = Buffer::<bool>::zeros(gpu, 4);
-/// }
+///
+/// let gpu = Gpu::new()?;
+/// let flags = Buffer::from_slice(&gpu, &[true, false, true])?;
+///
+/// assert_eq!(flags.len(), 3);
+/// assert_eq!(flags.to_vec()?, [true, false, true]);
+/// # Ok(())
+/// # }
 /// ```
 #[derive(Debug, Clone)]
 pub struct Buffer<T: StorageType> {
@@ -75,9 +84,12 @@ impl<T: StorageType> Buffer<T> {
             .max_buffer_size
             .min(limits.max_storage_buffer_binding_size);
 
-        let bytes = len
-            .checked_mul(size_of::<T>())
-            .context("buffer size overflow")? as u64;
+        let bytes = if T::TYPE == Type::Bool {
+            len.div_ceil(8)
+        } else {
+            len.checked_mul(size_of::<T>())
+                .context("buffer size overflow")?
+        } as u64;
 
         let size = bytes
             .max(1)
@@ -130,9 +142,26 @@ impl<T: StorageType> Buffer<T> {
             values.len()
         );
 
-        if !self.is_empty() {
-            let bytes = bytemuck::cast_slice(values);
+        if self.is_empty() {
+            return Ok(());
+        }
+
+        let bytes = bytemuck::cast_slice::<T, u8>(values);
+
+        if T::TYPE == Type::Bool {
+            let mut words = vec![0u32; values.len().div_ceil(32)];
+
+            for (i, &flag) in bytes.iter().enumerate() {
+                words[i / 32] |= u32::from(flag) << (i % 32);
+            }
+
+            self.allocation
+                .gpu
+                .queue()
+                .write_buffer(self.raw(), 0, bytemuck::cast_slice(&words));
+        } else {
             let aligned = bytes.len() / 4 * 4;
+
             if aligned != 0 {
                 self.allocation.gpu.queue().write_buffer(
                     &self.allocation.raw,
@@ -140,6 +169,7 @@ impl<T: StorageType> Buffer<T> {
                     &bytes[..aligned],
                 );
             }
+
             if aligned < bytes.len() {
                 let mut tail = [0; 4];
                 tail[..bytes.len() - aligned].copy_from_slice(&bytes[aligned..]);
@@ -188,14 +218,26 @@ impl<T: StorageType> Buffer<T> {
             .context("readback callback was dropped")?
             .context("could not map the readback buffer")?;
 
-        let mut values = vec![T::zeroed(); self.allocation.len];
-
-        bytemuck::cast_slice_mut(&mut values).copy_from_slice(
-            &staging
+        let values = {
+            let bytes = staging
                 .get_mapped_range(..)
-                .context("could not access the mapped buffer")?
-                [..self.allocation.len * size_of::<T>()],
-        );
+                .context("could not access the mapped buffer")?;
+
+            if T::TYPE == Type::Bool {
+                // decode each bit before constructing a rust boolean
+                let words = bytemuck::cast_slice::<u8, u32>(&bytes);
+
+                (0..self.len())
+                    .map(|i| {
+                        let bit = ((words[i / 32] >> (i % 32)) & 1) as u8;
+
+                        bytemuck::checked::cast(bit)
+                    })
+                    .collect()
+            } else {
+                bytemuck::checked::cast_slice(&bytes[..self.len() * size_of::<T>()]).to_vec()
+            }
+        };
 
         staging.unmap();
 
@@ -274,6 +316,122 @@ mod tests {
         let halves = Buffer::from_slice(&gpu, &[65535u16, 0, 1234])?;
         assert_eq!(halves.raw().size(), 8);
         assert_eq!(halves.to_vec()?, [65535, 0, 1234]);
+        Ok(())
+    }
+
+    fn words(gpu: &Gpu, flags: &Buffer<bool>) -> Result<Vec<u32>> {
+        let words = Buffer::<u32>::zeros(gpu, flags.len().div_ceil(32))?;
+
+        gpu.submit(|encoder| {
+            encoder.copy_buffer_to_buffer(flags.raw(), 0, words.raw(), 0, flags.raw().size());
+        })?;
+
+        words.to_vec()
+    }
+
+    #[test]
+    fn host_round_trip_uses_one_bit_per_flag_and_resets_padding() -> Result<()> {
+        let gpu = Gpu::new()?;
+
+        for len in [0usize, 1, 7, 8, 31, 32, 33, 63, 64, 65, 8193] {
+            let data: Vec<_> = (0..len).map(|i| i % 5 == 0).collect();
+            let flags = Buffer::from_slice(&gpu, &data)?;
+
+            assert_eq!(flags.len(), len);
+            assert_eq!(flags.raw().size(), 4 * len.div_ceil(32).max(1) as u64);
+            assert_eq!(flags.to_vec()?, data);
+
+            flags.copy_from_slice(&vec![false; len])?;
+
+            assert_eq!(flags.to_vec()?, vec![false; len]);
+            assert!(flags.copy_from_slice(&vec![true; len + 1]).is_err());
+        }
+
+        let flags = Buffer::from_slice(&gpu, &[true; 35])?;
+
+        assert_eq!(words(&gpu, &flags)?, [u32::MAX, 7]);
+
+        let mut data = [false; 35];
+        for index in [0, 7, 8, 31, 33] {
+            data[index] = true;
+        }
+
+        flags.copy_from_slice(&data)?;
+
+        assert_eq!(words(&gpu, &flags)?, [0x8000_0181, 2]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn predicates_pack_in_one_dispatch_and_replay_into_the_same_buffer() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let bytes: Vec<_> = (0..8195).map(|i| (i % 127) as u8).collect();
+        let input = Buffer::from_slice(&gpu, &bytes)?;
+        let flags = Buffer::<bool>::zeros(&gpu, bytes.len())?;
+
+        let graph = input
+            .iter()
+            .map(|x| x.ge(b'0') & x.le(b'9'))
+            .compile_into(&flags)?;
+
+        assert_eq!(graph.dispatch_count(), 1);
+
+        graph.run()?;
+
+        let expected: Vec<_> = bytes.iter().map(u8::is_ascii_digit).collect();
+
+        assert_eq!(flags.to_vec()?, expected);
+
+        input.copy_from_slice(&vec![b'5'; bytes.len()])?;
+        graph.run()?;
+
+        assert_eq!(words(&gpu, &flags)?.last(), Some(&7));
+        assert_eq!(flags.to_vec()?, vec![true; bytes.len()]);
+
+        Ok(())
+    }
+
+    struct All;
+
+    impl crate::Monoid for All {
+        type Element = bool;
+
+        fn identity(&self) -> bool {
+            true
+        }
+
+        fn combine<'a>(
+            &self,
+            a: crate::Expr<'a, bool>,
+            b: crate::Expr<'a, bool>,
+        ) -> crate::Expr<'a, bool> {
+            a & b
+        }
+    }
+
+    #[test]
+    fn true_identity_does_not_set_padding_bits() -> Result<()> {
+        let gpu = Gpu::new()?;
+
+        for len in [0, 1, 1025, 32769] {
+            let input = Buffer::from_slice(&gpu, &vec![true; len])?;
+            let graph = input.iter().reduce(All).compile()?;
+            let output = graph.run()?;
+
+            assert_eq!(words(&gpu, &output)?, [1]);
+
+            if len > 0 {
+                let mut flags = vec![true; len];
+                flags[len - 1] = false;
+                input.copy_from_slice(&flags)?;
+
+                graph.run()?;
+
+                assert_eq!(words(&gpu, &output)?, [0]);
+            }
+        }
+
         Ok(())
     }
 }

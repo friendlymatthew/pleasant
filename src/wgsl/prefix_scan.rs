@@ -40,7 +40,7 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
             r#"let word = block * WIDTH + lane;
     let base = word * {lanes}u;
     let count = {count};
-    var prefixes: array<u32, {lanes}>;
+    var prefixes: array<{output}, {lanes}>;
     var acc = identity();
     for (var slot = 0u; slot < {lanes}u; slot++) {{
         let i = base + slot;
@@ -52,6 +52,8 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
     }}
     scratch[lane] = acc;"#
         );
+        let combined = storage::pack(bits, "combine(offset, prefixes[slot])");
+
         let store = format!(
             r#"var offset = identity();
         if lane % {segment}u != 0u {{
@@ -60,7 +62,7 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
         var result = 0u;
         for (var slot = 0u; slot < {lanes}u; slot++) {{
             if base + slot < count {{
-                result |= combine(offset, prefixes[slot]) << (slot * {bits}u);
+                result |= {combined} << (slot * {bits}u);
             }}
         }}
         output[word] = result;"#
@@ -177,11 +179,16 @@ pub(crate) fn emit_propagate<T: StorageType>(monoid: &SymbolicMonoid<T>) -> Kern
     let lanes = storage::lanes(T::TYPE);
     let threads = WIDTH / lanes;
     let body = if let Some(bits) = T::TYPE.packed_bits() {
+        let current = storage::unpack(
+            bits,
+            format!("extractBits(current, slot * {bits}u, {bits}u)"),
+        );
+
         let store = storage::word_store(
             bits,
             &count,
             &format!("let offset = {offset};\n        let current = output[word];\n        "),
-            &format!("combine(offset, extractBits(current, slot * {bits}u, {bits}u))"),
+            &format!("combine(offset, {current})"),
         );
         format!(
             r#"let word = block * {threads}u + lane;

@@ -324,11 +324,21 @@ impl<'a, O: StorageType> Stream<'a, O> {
     /// # }
     /// ```
     ///
-    /// ```compile_fail
-    /// use pleasant::Buffer;
-    /// fn check(input: &Buffer<u32>) {
-    ///     let _ = input.iter().map(|x| x.eq(34)).compile();
-    /// }
+    /// predicates produce packed boolean buffers in the same dispatch
+    ///
+    /// ```
+    /// # fn main() -> anyhow::Result<()> {
+    /// use pleasant::{Buffer, Gpu};
+    ///
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[1u32, 34, 2])?;
+    ///
+    /// let graph = input.iter().map(|x| x.eq(34)).compile()?;
+    /// let flags: Buffer<bool> = graph.run()?;
+    ///
+    /// assert_eq!(flags.to_vec()?, [false, true, false]);
+    /// # Ok(())
+    /// # }
     /// ```
     ///
     /// ```compile_fail
@@ -1514,6 +1524,33 @@ mod tests {
 
         let output = graph.run()?;
         assert_eq!(output.to_vec()?, [65_543]);
+        Ok(())
+    }
+
+    #[test]
+    fn packed_zip_and_indexed_reads_use_logical_lengths() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let data: Vec<_> = (0..35).map(|i| i % 3 == 0).collect();
+        let input = Buffer::from_slice(&gpu, &data)?;
+        let mask = Buffer::from_slice(&gpu, &[true; 35])?;
+        let indices = Buffer::from_slice(&gpu, &[31u32, 32, 33, 34, 35, 36, u32::MAX])?;
+
+        let inverse = input.iter().zip(&mask.iter()).map(|(a, b)| a ^ b);
+        let selected = indices.iter().gather(&inverse, true);
+        let count = inverse
+            .map(|flag| flag.select(1u32, 0))
+            .reduce(monoid::SumU32);
+
+        let graph = (inverse, selected, count).compile()?;
+        let (flags, gathered, total) = graph.run()?;
+
+        assert_eq!(flags.to_vec()?, data.iter().map(|x| !x).collect::<Vec<_>>());
+        assert_eq!(
+            gathered.to_vec()?,
+            [true, true, false, true, true, true, true]
+        );
+        assert_eq!(total.to_vec()?, [23]);
+
         Ok(())
     }
 }

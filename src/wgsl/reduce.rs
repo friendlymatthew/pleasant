@@ -65,7 +65,12 @@ fn main(
 "#
     );
 
-    emit_tree(&mut source, workgroup_size, O::TYPE);
+    emit_tree(
+        &mut source,
+        workgroup_size,
+        O::TYPE,
+        config.elements_per_block(),
+    );
 
     Kernel {
         source,
@@ -77,7 +82,12 @@ fn main(
 }
 
 // at stride s, only multiples of 2*s write
-fn emit_tree(source: &mut String, workgroup_size: u32, ty: crate::types::Type) {
+fn emit_tree(
+    source: &mut String,
+    workgroup_size: u32,
+    ty: crate::types::Type,
+    elements_per_block: u32,
+) {
     let mut stride = 1;
 
     let segment = workgroup_size / storage::lanes(ty);
@@ -102,12 +112,19 @@ fn emit_tree(source: &mut String, workgroup_size: u32, ty: crate::types::Type) {
         stride *= 2;
     }
 
-    let result = if ty.packed_bits().is_some() {
+    let result = if ty == crate::types::Type::Bool {
+        // clear unused summary bits even when the identity is true
+        let word = storage::summaries(ty, segment, 0);
+        let valid = format!("min(32u, 1u + (count - start - 1u) / {elements_per_block}u)");
+
+        format!("extractBits({word}, 0u, {valid})")
+    } else if ty.packed_bits().is_some() {
         storage::summaries(ty, segment, 0)
     } else {
         format!("combine(scratch[0], scratch[{stride}])")
     };
-    // Skip padding groups in a 2D grid
+
+    // skip padding groups in a 2d grid
     writeln!(
         source,
         r#"

@@ -330,7 +330,11 @@ impl Transform {
                         && ty.packed_bits() == Some(bits) =>
                 {
                     write!(loads, "let word{index} = {name}[word];\n        ").unwrap();
-                    format!("extractBits(word{index}, slot * {bits}u, {bits}u)")
+
+                    storage::unpack(
+                        bits,
+                        format!("extractBits(word{index}, slot * {bits}u, {bits}u)"),
+                    )
                 }
                 InputBinding::Element(ty) => storage::load(ty, &name, "i"),
             };

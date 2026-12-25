@@ -424,4 +424,140 @@ mod tests {
         }
         Ok(())
     }
+
+    mod string_state {
+        use crate::{Buffer, Expr, Gpu, GpuStruct, Monoid};
+        use anyhow::Result;
+
+        #[derive(Clone, Copy, Debug, PartialEq, GpuStruct)]
+        #[repr(C)]
+        struct Transition {
+            outside: u32,
+            inside: u32,
+            escaped: u32,
+        }
+
+        const IDENTITY: Transition = Transition {
+            outside: 0,
+            inside: 1,
+            escaped: 2,
+        };
+
+        const QUOTE: Transition = Transition {
+            outside: 1,
+            inside: 0,
+            escaped: 1,
+        };
+
+        const BACKSLASH: Transition = Transition {
+            outside: 0,
+            inside: 2,
+            escaped: 1,
+        };
+
+        const OTHER: Transition = Transition {
+            outside: 0,
+            inside: 1,
+            escaped: 1,
+        };
+
+        struct Compose;
+
+        impl Monoid for Compose {
+            type Element = Transition;
+
+            fn identity(&self) -> Transition {
+                IDENTITY
+            }
+
+            fn combine<'a>(
+                &self,
+                a: Expr<'a, Transition>,
+                b: Expr<'a, Transition>,
+            ) -> Expr<'a, Transition> {
+                let apply = |state: Expr<'a, u32>| {
+                    state
+                        .eq(0)
+                        .select(b.outside, state.eq(1).select(b.inside, b.escaped))
+                };
+
+                Transition::expr(apply(a.outside), apply(a.inside), apply(a.escaped))
+            }
+        }
+
+        #[test]
+        fn string_state_scan_preserves_order_across_blocks() -> Result<()> {
+            let gpu = Gpu::new()?;
+
+            let mut bytes = vec![b' '; 254];
+            bytes.extend_from_slice(br#""a\"b" "#);
+
+            let input = Buffer::from_slice(&gpu, &bytes)?;
+
+            let graph = input
+                .iter()
+                .map(|byte| {
+                    let other = byte.eq(b'\\').select(BACKSLASH, OTHER);
+
+                    byte.eq(b'"').select(QUOTE, other)
+                })
+                .exclusive_prefix_scan(Compose)
+                .map(|prefix| prefix.outside)
+                .compile()?;
+
+            let result = graph.run()?.to_vec()?;
+
+            assert_eq!(&result[254..], &[0, 1, 1, 2, 1, 1, 0]);
+
+            Ok(())
+        }
+    }
+
+    struct Parity;
+
+    impl Monoid for Parity {
+        type Element = bool;
+
+        fn identity(&self) -> bool {
+            false
+        }
+
+        fn combine<'a>(&self, a: Expr<'a, bool>, b: Expr<'a, bool>) -> Expr<'a, bool> {
+            a ^ b
+        }
+    }
+
+    #[test]
+    fn packed_scans_and_reduction_preserve_parity_across_levels() -> Result<()> {
+        use crate::Compile;
+
+        let gpu = Gpu::new()?;
+        let data: Vec<_> = (0..65539).map(|i| i % 7 == 0 || i % 23 == 1).collect();
+        let input = Buffer::from_slice(&gpu, &data)?;
+
+        let graph = (
+            input.iter().inclusive_prefix_scan(Parity),
+            input.iter().exclusive_prefix_scan(Parity),
+            input.iter().reduce(Parity),
+        )
+            .compile()?;
+
+        let (inclusive, exclusive, total) = graph.run()?;
+        let inclusive = inclusive.to_vec()?;
+        let exclusive = exclusive.to_vec()?;
+
+        let mut parity = false;
+
+        for (i, flag) in data.into_iter().enumerate() {
+            assert_eq!(exclusive[i], parity, "exclusive at {i}");
+
+            parity ^= flag;
+
+            assert_eq!(inclusive[i], parity, "inclusive at {i}");
+        }
+
+        assert_eq!(total.to_vec()?, [parity]);
+
+        Ok(())
+    }
 }

@@ -2,6 +2,31 @@ use super::emit_type;
 use crate::{layout::KernelLayout, types::Type};
 use std::fmt::Write;
 
+fn storage_type(ty: Type) -> String {
+    if ty == Type::Bool {
+        "u32".into()
+    } else {
+        emit_type(ty)
+    }
+}
+
+// keep booleans logical inside expressions and numeric inside storage words
+pub(super) fn unpack(bits: u32, value: String) -> String {
+    if bits == 1 {
+        format!("({value} != 0u)")
+    } else {
+        value
+    }
+}
+
+pub(super) fn pack(bits: u32, value: &str) -> String {
+    if bits == 1 {
+        format!("select(0u, 1u, {value})")
+    } else {
+        value.into()
+    }
+}
+
 pub(super) fn input_name(first: &str, index: usize) -> String {
     if index == 0 {
         first.into()
@@ -12,7 +37,7 @@ pub(super) fn input_name(first: &str, index: usize) -> String {
 
 pub(super) fn declare_input(source: &mut String, index: usize, first: &str, ty: Type) {
     let name = input_name(first, index);
-    let ty = emit_type(ty);
+    let ty = storage_type(ty);
 
     writeln!(source, "@group(0) @binding({index})").unwrap();
     writeln!(source, "var<storage, read> {name}: array<{ty}>;\n").unwrap();
@@ -52,7 +77,7 @@ pub(super) fn bindings(layout: &KernelLayout, first: &str, outputs: &[&str]) -> 
         }
 
         let binding = layout.inputs.len() + index;
-        let ty = emit_type(layout.outputs[index]);
+        let ty = storage_type(layout.outputs[index]);
         writeln!(source, "@group(0) @binding({binding})").unwrap();
         write!(source, "var<storage, read_write> {name}: array<{ty}>;").unwrap();
     }
@@ -74,28 +99,37 @@ pub(super) fn load(ty: Type, name: &str, index: &str) -> String {
     };
     let lanes = 32 / bits;
     let word = format!("{name}[{index} / {lanes}u]");
-    format!("extractBits({word}, ({index} % {lanes}u) * {bits}u, {bits}u)")
+
+    unpack(
+        bits,
+        format!("extractBits({word}, ({index} % {lanes}u) * {bits}u, {bits}u)"),
+    )
 }
 
 pub(super) fn lanes(ty: Type) -> u32 {
     32 / ty.packed_bits().unwrap_or(32)
 }
 
-// Pack a fixed number of block summaries held in workgroup memory.
+// pack block summaries held in workgroup memory
 pub(super) fn summaries(ty: Type, stride: u32, base: u32) -> String {
     let bits = ty.packed_bits().unwrap_or(32);
+
     (0..lanes(ty))
         .map(|slot| {
             let index = slot * stride + base;
-            format!("(scratch[{index}] << {}u)", slot * bits)
+            let value = pack(bits, &format!("scratch[{index}]"));
+
+            format!("({value} << {}u)", slot * bits)
         })
         .collect::<Vec<_>>()
         .join(" | ")
 }
 
-// The final invocation may have fewer than a word of logical elements.
+// the final invocation may have fewer than a word of logical elements
 pub(super) fn word_store(bits: u32, count: &str, loads: &str, value: &str) -> String {
     let lanes = 32 / bits;
+    let value = pack(bits, value);
+
     format!(
         r#"let base = word * {lanes}u;
     if base < {count} {{

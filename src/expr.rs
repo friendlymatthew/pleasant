@@ -43,6 +43,24 @@ use crate::{
 /// }
 /// ```
 ///
+/// combine predicates with `&`, `|`, `^` and `!`
+///
+/// ```
+/// # use pleasant::Expr;
+/// fn is_digit(byte: Expr<'_, u8>) -> Expr<'_, bool> {
+///     byte.ge(b'0') & byte.le(b'9')
+/// }
+/// ```
+///
+/// boolean operators reject integer operands
+///
+/// ```compile_fail,E0277
+/// # use pleasant::Stream;
+/// fn check(a: Stream<'_, bool>) {
+///     let _ = a.map(|flag| flag & 1u32);
+/// }
+/// ```
+///
 /// boolean expressions do not support addition
 ///
 /// ```compile_fail,E0369
@@ -290,6 +308,15 @@ impl<'a, T: GpuType + Into<Lit>> IntoExpr<'a, T> for T {
 }
 
 macro_rules! impl_binary_operator {
+    ($trait:ident, $method:ident, bool => $op:ident) => {
+        impl<'a, R: IntoExpr<'a, bool>> std::ops::$trait<R> for Expr<'a, bool> {
+            type Output = Self;
+
+            fn $method(self, rhs: R) -> Self {
+                self.binary(BinOp::$op, rhs)
+            }
+        }
+    };
     ($trait:ident, $method:ident, $bound:ident) => {
         impl_binary_operator!($trait, $method, $bound, T);
     };
@@ -313,6 +340,10 @@ impl_binary_operator!(Rem, rem, Numeric);
 impl_binary_operator!(BitAnd, bitand, Integer);
 impl_binary_operator!(BitOr, bitor, Integer);
 impl_binary_operator!(BitXor, bitxor, Integer);
+
+impl_binary_operator!(BitAnd, bitand, bool => And);
+impl_binary_operator!(BitOr, bitor, bool => Or);
+impl_binary_operator!(BitXor, bitxor, bool => Ne);
 
 // shift counts in WGSL are unsigned even for signed values
 impl_binary_operator!(Shl, shl, Integer, u32);

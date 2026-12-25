@@ -684,6 +684,48 @@ mod tests {
     }
 
     #[test]
+    fn boolean_operators_match_truth_tables() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = Buffer::from_slice(&gpu, &[0u32, 1, 2, 3])?;
+        let flags = input.iter().map(|x| ((x & 2).ne(0), (x & 1).ne(0)));
+        let output = flags
+            .map(|(a, b)| {
+                (a & b).select(1u32, 0)
+                    | (a | b).select(2u32, 0)
+                    | (a ^ b).select(4u32, 0)
+                    | (!a).select(8u32, 0)
+            })
+            .run()?;
+        assert_eq!(output.to_vec()?, [8, 14, 6, 3]);
+
+        let literals = flags
+            .map(|(a, b)| ((a & true) | (b ^ true) | false).select(1u32, 0))
+            .run()?;
+        assert_eq!(literals.to_vec()?, [1, 0, 1, 1]);
+        Ok(())
+    }
+
+    #[test]
+    fn boolean_predicates_fuse_with_zip_and_reduction() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = Buffer::from_slice(&gpu, b"[12, 3,45]")?;
+        let previous = Buffer::from_slice(&gpu, b" [12, 3,45")?;
+        let graph = input
+            .iter()
+            .zip(&previous.iter())
+            .map(|(byte, prev)| {
+                let digit = byte.ge(b'0') & byte.le(b'9');
+                let boundary = prev.eq(b'[') | prev.eq(b',') | prev.eq(b' ');
+                (boundary & digit).select(1u32, 0)
+            })
+            .reduce(monoid::SumU32)
+            .compile()?;
+        assert_eq!(graph.dispatch_count(), 1);
+        assert_eq!(graph.run()?.to_vec()?, [3]);
+        Ok(())
+    }
+
+    #[test]
     fn zip_fuses_both_branches_of_one_scan() -> Result<()> {
         let gpu = Gpu::new()?;
         let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;

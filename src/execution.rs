@@ -93,11 +93,11 @@ impl ExecutionPlan {
     }
 }
 
-pub(crate) fn linear_grid(len: usize, block_size: u32, limit: u32) -> Result<[u32; 3]> {
-    debug_assert!(len > 0 && block_size > 0 && limit > 0);
+pub(crate) fn linear_grid(len: usize, elements_per_workgroup: u32, limit: u32) -> Result<[u32; 3]> {
+    debug_assert!(len > 0 && elements_per_workgroup > 0 && limit > 0);
 
     let len = u32::try_from(len).context("input length exceeds the u32 shader index range")?;
-    let groups = len.div_ceil(block_size);
+    let groups = len.div_ceil(elements_per_workgroup);
     let rows = groups.div_ceil(limit);
 
     ensure!(
@@ -111,7 +111,7 @@ pub(crate) fn linear_grid(len: usize, block_size: u32, limit: u32) -> Result<[u3
     let padded_groups = u64::from(cols) * u64::from(rows);
 
     ensure!(
-        padded_groups <= (1_u64 << 32) / u64::from(block_size),
+        padded_groups <= (1_u64 << 32) / u64::from(elements_per_workgroup),
         "padded dispatch exceeds the u32 shader index range"
     );
 

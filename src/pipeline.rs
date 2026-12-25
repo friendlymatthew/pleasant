@@ -486,7 +486,7 @@ mod tests {
 
         assert_eq!(kernel.workgroup_size, 64);
         assert_eq!(kernel.items_per_thread, 1);
-        assert_eq!(kernel.block_size(), 64);
+        assert_eq!(kernel.elements_per_workgroup(), 64);
 
         assert_eq!(
             validate(&kernel.source).entry_points[0].workgroup_size,

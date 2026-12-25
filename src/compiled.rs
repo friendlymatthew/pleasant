@@ -17,22 +17,30 @@ pub(crate) struct Kernel {
 
     pub workgroup_size: u32,
     pub items_per_thread: u32,
-    // each workgroup writes a complete word of block summaries
     pub blocks_per_workgroup: u32,
 }
 
-pub(crate) fn checked_block_size(workgroup_size: u32, items_per_thread: u32) -> u32 {
+pub(crate) fn checked_element_count(workgroup_size: u32, items_per_thread: u32) -> u32 {
     assert!(workgroup_size > 0, "workgroup size must be positive");
     assert!(items_per_thread > 0, "items per thread must be positive");
 
     workgroup_size
         .checked_mul(items_per_thread)
-        .expect("block size exceeds u32")
+        .expect("element count exceeds u32")
 }
 
 impl Kernel {
-    pub(crate) fn block_size(&self) -> u32 {
-        checked_block_size(self.workgroup_size, self.items_per_thread) / self.blocks_per_workgroup
+    pub(crate) fn elements_per_workgroup(&self) -> u32 {
+        checked_element_count(self.workgroup_size, self.items_per_thread)
+    }
+
+    // packed kernels can write several block summaries in one workgroup
+    pub(crate) fn elements_per_block(&self) -> u32 {
+        self.elements_per_workgroup() / self.blocks_per_workgroup
+    }
+
+    fn summary_count(&self, len: usize) -> usize {
+        len.div_ceil(self.elements_per_block() as usize)
     }
 }
 
@@ -64,7 +72,7 @@ impl CompiledKernel {
         let device = gpu.device();
         let grid = linear_grid(
             len,
-            checked_block_size(self.kernel.workgroup_size, self.kernel.items_per_thread),
+            self.kernel.elements_per_workgroup(),
             device.limits().max_compute_workgroups_per_dimension,
         )?;
 
@@ -187,7 +195,7 @@ fn prepare_find_previous<T: StorageType, O: StorageType>(
     search: &CompiledKernel,
 ) -> Result<ExecutionPlan> {
     let mut dispatches = Vec::new();
-    let mut len = input[0].len;
+    let len = input[0].len;
 
     if len == 0 {
         return Ok(ExecutionPlan::compute(gpu, dispatches));
@@ -203,11 +211,12 @@ fn prepare_find_previous<T: StorageType, O: StorageType>(
     };
 
     // the top level fits in one block and never needs a summary of its own
-    let width = summarize.kernel.block_size() as usize;
     let mut levels = Vec::new();
-    while len > width {
-        len = len.div_ceil(width);
-        levels.push(gpu.allocate::<T>(len)?);
+    let mut count = summarize.kernel.summary_count(len);
+
+    while count > 1 {
+        levels.push(gpu.allocate::<T>(count)?);
+        count = summarize.kernel.summary_count(count);
     }
 
     // the shader has a fixed layout, so unused levels reuse the first read binding
@@ -270,13 +279,13 @@ fn scan_level<O: StorageType>(
     propagate: &CompiledKernel,
     dispatches: &mut Vec<Dispatch>,
 ) -> Result<()> {
-    let groups = input[0].len.div_ceil(local.kernel.block_size() as usize);
-    let block_totals = gpu.allocate::<O>(groups)?;
+    let summaries = local.kernel.summary_count(input[0].len);
+    let block_totals = gpu.allocate::<O>(summaries)?;
 
     dispatches.push(local.bind_dispatch(gpu, input[0].len, input, &[output, &block_totals])?);
 
-    if groups > 1 {
-        let offsets = gpu.allocate::<O>(groups)?;
+    if summaries > 1 {
+        let offsets = gpu.allocate::<O>(summaries)?;
 
         // finish every prefix at the coarser level before reading its offsets
         scan_level(
@@ -321,10 +330,10 @@ fn prepare_reduce<O: StorageType>(
             Some(buffer) => (partial, buffer.len()),
         };
 
-        let groups = len.div_ceil(pass.kernel.block_size() as usize);
+        let summaries = pass.kernel.summary_count(len);
 
-        let temporary = if groups > 1 {
-            Some(gpu.allocate::<O>(groups)?)
+        let temporary = if summaries > 1 {
+            Some(gpu.allocate::<O>(summaries)?)
         } else {
             None
         };
@@ -338,7 +347,7 @@ fn prepare_reduce<O: StorageType>(
 
         dispatches.push(dispatch);
 
-        if groups == 1 {
+        if summaries == 1 {
             break;
         }
 
@@ -519,19 +528,38 @@ impl<I: InputShape, O: StorageType> CompiledPipeline<I, O> {
 mod tests {
     use super::*;
     use crate::input::InputSignature;
-    use crate::reduction::ReduceConfig;
+    use crate::reduction::{ReduceConfig, ReducePass};
     use crate::{BitAnd, BitOr, BitXor, Expr, Max, Min, Monoid, Pipeline, Product, Sum};
 
     #[test]
     #[should_panic(expected = "workgroup size must be positive")]
     fn rejects_empty_workgroups() {
-        checked_block_size(0, 1);
+        checked_element_count(0, 1);
     }
 
     #[test]
-    #[should_panic(expected = "block size exceeds u32")]
+    #[should_panic(expected = "element count exceeds u32")]
     fn rejects_overflowing_blocks() {
-        checked_block_size(1 << 31, 2);
+        checked_element_count(1 << 31, 2);
+    }
+
+    #[test]
+    fn packed_reduction_counts_one_summary_per_logical_block() {
+        let config = ReduceConfig {
+            workgroup_size: 32,
+            items_per_thread: 2,
+        };
+        let kernel = Pipeline::<u8>::new()
+            .reduce(Sum)
+            .kernel(ReducePass::Initial, config);
+
+        assert_eq!(kernel.elements_per_workgroup(), 256);
+        assert_eq!(kernel.elements_per_block(), 64);
+
+        assert_eq!(kernel.summary_count(0), 0);
+        assert_eq!(kernel.summary_count(65), 2);
+        assert_eq!(kernel.summary_count(256), 4);
+        assert_eq!(kernel.summary_count(257), 5);
     }
 
     #[test]
@@ -569,8 +597,8 @@ mod tests {
         assert_eq!(partial.kernel.layout.inputs, f32::INPUTS);
         assert_eq!(partial.kernel.layout.outputs, initial.kernel.layout.outputs);
 
-        assert_eq!(initial.kernel.block_size(), 1024);
-        assert_eq!(partial.kernel.block_size(), 1024);
+        assert_eq!(initial.kernel.elements_per_block(), 1024);
+        assert_eq!(partial.kernel.elements_per_block(), 1024);
         assert_eq!(*identity, 1.0);
 
         let mut values = vec![0u32; 2051];
@@ -654,8 +682,8 @@ mod tests {
             panic!("expected a compiled reduction");
         };
 
-        assert_eq!(initial.kernel.block_size(), 128);
-        assert_eq!(partial.kernel.block_size(), 128);
+        assert_eq!(initial.kernel.elements_per_block(), 128);
+        assert_eq!(partial.kernel.elements_per_block(), 128);
         assert_eq!(*identity, 0);
 
         let mut values = vec![0u32; 128 * 128 + 1];
@@ -711,7 +739,7 @@ mod tests {
             .reduce(Sum)
             .compile(&gpu)?;
 
-        let block = ReduceConfig::default().block_size() as usize;
+        let block = ReduceConfig::default().elements_per_block() as usize;
 
         for (len, passes) in [
             (0, 0),
@@ -748,7 +776,7 @@ mod tests {
         };
 
         let limit = gpu.device().limits().max_compute_workgroups_per_dimension as usize;
-        let len = (limit + 1) * config.block_size() as usize + 1;
+        let len = (limit + 1) * config.elements_per_block() as usize + 1;
         let input = gpu.upload(&vec![1u32; len])?;
 
         let reduction = Pipeline::<u32>::new().reduce(Sum);

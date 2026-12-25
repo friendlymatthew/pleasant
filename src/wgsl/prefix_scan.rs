@@ -241,7 +241,7 @@ mod tests {
 
         assert_eq!(
             module.entry_points[0].workgroup_size,
-            [kernel.block_size(), 1, 1]
+            [kernel.workgroup_size, 1, 1]
         );
         assert_eq!(
             module

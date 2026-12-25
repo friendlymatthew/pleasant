@@ -15,11 +15,11 @@ pub(crate) fn emit_reduce<I: InputShape, O: StorageType>(
 
     let blocks_per_workgroup = storage::lanes(O::TYPE);
     let workgroup_size = workgroup_size.max(blocks_per_workgroup);
-    let block_size = config
-        .block_size()
+    let elements_per_workgroup = config
+        .elements_per_block()
         .checked_mul(blocks_per_workgroup)
         .expect("packed workgroup size overflow");
-    let items_per_thread = block_size / workgroup_size;
+    let items_per_thread = elements_per_workgroup / workgroup_size;
 
     let inputs = transform.as_ref().map_or(O::INPUTS, |f| f.inputs);
     let layout = KernelLayout::new(inputs, &[O::TYPE]);
@@ -49,7 +49,7 @@ fn main(
     @builtin(local_invocation_index) lane: u32,
 ) {{
     let block = group.y * grid.x + group.x;
-    let start = block * {block_size}u + lane * {items_per_thread}u;
+    let start = block * {elements_per_workgroup}u + lane * {items_per_thread}u;
     let count = {count};
     var acc = identity();
 
@@ -164,7 +164,7 @@ mod tests {
         for kernel in [&initial, &partial] {
             assert_eq!(kernel.workgroup_size, config.workgroup_size);
             assert_eq!(kernel.items_per_thread, config.items_per_thread);
-            assert_eq!(kernel.block_size(), config.block_size());
+            assert_eq!(kernel.elements_per_block(), config.elements_per_block());
             validate(&kernel.source, config.workgroup_size);
         }
 

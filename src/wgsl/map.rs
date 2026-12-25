@@ -1,14 +1,14 @@
 use super::{Transform, storage};
 use crate::{
     StorageType,
-    compiled::{Kernel, checked_block_size},
+    compiled::{Kernel, checked_element_count},
     layout::KernelLayout,
 };
 
 /// generates a one-dimensional map over equally sized storage buffers
 pub(crate) fn emit_map<O: StorageType>(transform: Transform, workgroup_size: u32) -> Kernel {
     let items_per_thread = storage::lanes(O::TYPE);
-    let block_size = checked_block_size(workgroup_size, items_per_thread);
+    let elements_per_workgroup = checked_element_count(workgroup_size, items_per_thread);
 
     let layout = KernelLayout::new(transform.inputs, &[O::TYPE]);
     let bindings = storage::bindings(&layout, "input", &["output"]);
@@ -20,7 +20,7 @@ pub(crate) fn emit_map<O: StorageType>(transform: Transform, workgroup_size: u32
         format!("let word = (group.y * grid.x + group.x) * {workgroup_size}u + lane;\n    {store}")
     } else {
         format!(
-            "let i = (group.y * grid.x + group.x) * {block_size}u + lane;\n    if i < {count} {{\n        output[i] = {call};\n    }}"
+            "let i = (group.y * grid.x + group.x) * {elements_per_workgroup}u + lane;\n    if i < {count} {{\n        output[i] = {call};\n    }}"
         )
     };
     let transform = transform.source;

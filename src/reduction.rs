@@ -1,6 +1,6 @@
 use crate::{
     CompiledPipeline, Gpu, InputShape, Monoid, Pipeline, StorageType,
-    compiled::{Kernel, checked_block_size},
+    compiled::{Kernel, checked_element_count},
     monoid::SymbolicMonoid,
     wgsl,
 };
@@ -13,7 +13,7 @@ pub(crate) struct ReduceConfig {
 }
 
 impl ReduceConfig {
-    pub(crate) fn block_size(self) -> u32 {
+    pub(crate) fn elements_per_block(self) -> u32 {
         let Self {
             workgroup_size,
             items_per_thread,
@@ -24,7 +24,7 @@ impl ReduceConfig {
             "workgroup size must be a power of two of at least two"
         );
 
-        checked_block_size(workgroup_size, items_per_thread)
+        checked_element_count(workgroup_size, items_per_thread)
     }
 }
 

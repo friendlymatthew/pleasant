@@ -146,8 +146,8 @@ mod tests {
     #[test]
     fn resolve_mixed_sources_in_binding_order() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2])?;
-        let lookup = gpu.upload(&[-7i32])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2])?;
+        let lookup = Buffer::from_slice(&gpu, &[-7i32])?;
         let mut buffers = [
             (input.allocation.clone(), InputBinding::Element(Type::U32)),
             (lookup.allocation.clone(), InputBinding::Buffer(Type::I32)),
@@ -162,17 +162,17 @@ mod tests {
             .with_buffer(&lookup)
             .map(|(i, t)| t.get(i - 1).unwrap_or(0))
             .run()?;
-        assert_eq!(output.readback()?, [-7, 0]);
+        assert_eq!(output.to_vec()?, [-7, 0]);
         Ok(())
     }
 
     #[test]
     fn chained_zips_take_flat_buffers_and_reuse_bindings() -> Result<()> {
         let gpu = Gpu::new()?;
-        let a = gpu.upload(&[2u32, 3, 4])?;
-        let b = gpu.upload(&[-1i32, 0, 1])?;
-        let c = gpu.upload(&[1.5f32, 2.5, 3.5])?;
-        let output = gpu.allocate(3)?;
+        let a = Buffer::from_slice(&gpu, &[2u32, 3, 4])?;
+        let b = Buffer::from_slice(&gpu, &[-1i32, 0, 1])?;
+        let c = Buffer::from_slice(&gpu, &[1.5f32, 2.5, 3.5])?;
+        let output = Buffer::zeros(&gpu, 3)?;
 
         let pipeline = a
             .iter()
@@ -188,12 +188,12 @@ mod tests {
 
         plan.run()?;
 
-        assert_eq!(output.readback()?, [1.5, 1.0, 0.0]);
+        assert_eq!(output.to_vec()?, [1.5, 1.0, 0.0]);
 
-        b.write(&[1, -1, -1])?;
+        b.copy_from_slice(&[1, -1, -1])?;
         gpu.submit(|encoder| plan.encode(encoder))?;
 
-        assert_eq!(output.readback()?, [0.0, 2.5, 3.5]);
+        assert_eq!(output.to_vec()?, [0.0, 2.5, 3.5]);
 
         Ok(())
     }
@@ -201,11 +201,11 @@ mod tests {
     #[test]
     fn zip_checks_every_buffer_before_dispatch() -> Result<()> {
         let gpu = Gpu::new()?;
-        let a = gpu.upload(&[1u32, 2])?;
-        let b = gpu.upload(&[3u32, 4])?;
-        let short = gpu.allocate::<u32>(1)?;
-        let empty = gpu.allocate::<u32>(0)?;
-        let other = Gpu::new()?.allocate::<u32>(2)?;
+        let a = Buffer::from_slice(&gpu, &[1u32, 2])?;
+        let b = Buffer::from_slice(&gpu, &[3u32, 4])?;
+        let short = Buffer::<u32>::zeros(&gpu, 1)?;
+        let empty = Buffer::<u32>::zeros(&gpu, 0)?;
+        let other = Buffer::<u32>::zeros(&Gpu::new()?, 2)?;
 
         fn add<'a>(x: &'a Buffer<u32>, y: &'a Buffer<u32>) -> crate::Stream<'a, u32> {
             x.iter().zip(&y.iter()).map(|(x, y)| x + y)
@@ -235,8 +235,8 @@ mod tests {
         );
         assert!(add(&a, &b).compile_into(&short).is_err());
 
-        assert_eq!(b.readback()?, [3, 4]);
-        assert_eq!(add(&a, &a).run()?.readback()?, [2, 4]);
+        assert_eq!(b.to_vec()?, [3, 4]);
+        assert_eq!(add(&a, &a).run()?.to_vec()?, [2, 4]);
         assert!(add(&empty, &empty).run()?.is_empty());
 
         Ok(())
@@ -264,10 +264,10 @@ mod tests {
         assert!(sources[0].contains("transform(input[i], input1[i])"));
         assert!(!sources[1].contains("input1"));
 
-        let output = gpu.allocate(1)?;
+        let output = Buffer::zeros(&gpu, 1)?;
 
-        let left = gpu.upload(&a)?;
-        let right = gpu.upload(&b)?;
+        let left = Buffer::from_slice(&gpu, &a)?;
+        let right = Buffer::from_slice(&gpu, &b)?;
         left.iter()
             .zip(&right.iter())
             .map(|(x, y)| x * y)
@@ -275,9 +275,9 @@ mod tests {
             .compile_into(&output)?
             .run()?;
 
-        assert_eq!(output.readback()?, [expected]);
+        assert_eq!(output.to_vec()?, [expected]);
 
-        let empty = gpu.allocate::<u32>(0)?;
+        let empty = Buffer::<u32>::zeros(&gpu, 0)?;
 
         assert_eq!(
             empty
@@ -286,7 +286,7 @@ mod tests {
                 .map(|(x, y)| x * y)
                 .reduce(monoid::SumU32)
                 .run()?
-                .readback()?,
+                .to_vec()?,
             [0]
         );
 
@@ -306,8 +306,8 @@ mod tests {
             .zip::<u32>(1)
             .map(|(byte, state)| state.eq(0).select(byte.eq(123).select(1i32, -1i32), 0i32));
 
-        let input = gpu.upload(&bytes)?;
-        let flags = gpu.upload(&states)?;
+        let input = Buffer::from_slice(&gpu, &bytes)?;
+        let flags = Buffer::from_slice(&gpu, &states)?;
 
         for (scan, inclusive) in [
             (deltas.inclusive_prefix_scan(monoid::SumI32), true),
@@ -323,7 +323,7 @@ mod tests {
                 stream.exclusive_prefix_scan(monoid::SumI32)
             }
             .run()?
-            .readback()?;
+            .to_vec()?;
 
             assert_eq!(output.len(), len);
             assert!(

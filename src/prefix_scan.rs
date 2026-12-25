@@ -99,12 +99,12 @@ fn scan_level<O: StorageType>(
     dispatches: &mut Vec<Dispatch>,
 ) -> Result<()> {
     let summaries = local.summary_count(input[0].len);
-    let block_totals = gpu.allocate::<O>(summaries)?;
+    let block_totals = Buffer::<O>::zeros(gpu, summaries)?;
 
     dispatches.push(local.bind_dispatch(gpu, input[0].len, input, &[output, &block_totals])?);
 
     if summaries > 1 {
-        let offsets = gpu.allocate::<O>(summaries)?;
+        let offsets = Buffer::<O>::zeros(gpu, summaries)?;
 
         // finish every prefix at the coarser level before reading its offsets
         scan_level(
@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn enumerate_tracks_original_positions_across_scan_levels() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.allocate::<i32>(65_537)?;
+        let input = Buffer::<i32>::zeros(&gpu, 65_537)?;
         let positions = Expression::<i32>::new().enumerate().map(|(i, _)| i);
 
         for (scan, inclusive) in [
@@ -159,7 +159,7 @@ mod tests {
                 positions.exclusive_prefix_scan(monoid::SumU32)
             }
             .run()?
-            .readback()?;
+            .to_vec()?;
             let mut sum = 0u32;
 
             assert_eq!(output.len(), input.len());
@@ -211,8 +211,8 @@ mod tests {
             (65_537, 5),
         ] {
             let values = (0..len).map(|i| (i % 11) as u32).collect::<Vec<_>>();
-            let input = gpu.upload(&values)?;
-            let output = gpu.allocate(len)?;
+            let input = Buffer::from_slice(&gpu, &values)?;
+            let output = Buffer::zeros(&gpu, len)?;
 
             let pipeline = input.iter().map(|x| x + 1).map(|x| x * 2);
             let inclusive = pipeline.inclusive_prefix_scan(monoid::SumU32);
@@ -224,7 +224,7 @@ mod tests {
 
                 plan.run()?;
 
-                let actual = output.readback()?;
+                let actual = output.to_vec()?;
                 let mut sum = 0;
 
                 assert_eq!(actual.len(), len);
@@ -265,7 +265,7 @@ mod tests {
         );
 
         let values = [123u32, 123, 125, 0, 125].repeat(200);
-        let input = gpu.upload(&values)?;
+        let input = Buffer::from_slice(&gpu, &values)?;
         let output = input
             .iter()
             .map(|x| (x.eq(123), x.eq(125)))
@@ -273,7 +273,7 @@ mod tests {
             .inclusive_prefix_scan(monoid::SumI32)
             .run()?;
 
-        assert_eq!(output.readback()?, [1i32, 2, 1, 1, 0].repeat(200));
+        assert_eq!(output.to_vec()?, [1i32, 2, 1, 1, 0].repeat(200));
 
         Ok(())
     }
@@ -303,11 +303,11 @@ mod tests {
         let values = (0..66_123u32)
             .map(|i| (((i % 7) * 2 + 1) << 8) | ((i * 31 + i / 17) % 256))
             .collect::<Vec<_>>();
-        let input = gpu.upload(&values)?;
+        let input = Buffer::from_slice(&gpu, &values)?;
         let pipeline = input.iter();
 
-        let inclusive = pipeline.inclusive_prefix_scan(Compose).run()?.readback()?;
-        let exclusive = pipeline.exclusive_prefix_scan(Compose).run()?.readback()?;
+        let inclusive = pipeline.inclusive_prefix_scan(Compose).run()?.to_vec()?;
+        let exclusive = pipeline.exclusive_prefix_scan(Compose).run()?.to_vec()?;
 
         let (mut a, mut b) = (1, 0);
 
@@ -326,9 +326,9 @@ mod tests {
     #[test]
     fn prepared_scan_reuses_buffers_and_chains_into_reduction() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&vec![1u32; 600])?;
-        let output = gpu.allocate(600)?;
-        let result = gpu.allocate(1)?;
+        let input = Buffer::from_slice(&gpu, &vec![1u32; 600])?;
+        let output = Buffer::zeros(&gpu, 600)?;
+        let result = Buffer::zeros(&gpu, 1)?;
 
         let scan = input
             .iter()
@@ -338,16 +338,16 @@ mod tests {
 
         scan.run()?;
 
-        assert_eq!(output.readback()?, (0..600).collect::<Vec<_>>());
+        assert_eq!(output.to_vec()?, (0..600).collect::<Vec<_>>());
 
-        input.write(&vec![2; 600])?;
+        input.copy_from_slice(&vec![2; 600])?;
 
         gpu.submit(|encoder| {
             scan.encode(encoder);
             sum.encode(encoder);
         })?;
 
-        assert_eq!(result.readback()?, [600 * 599]);
+        assert_eq!(result.to_vec()?, [600 * 599]);
 
         Ok(())
     }
@@ -359,19 +359,19 @@ mod tests {
         values[0] = 2.0;
         values[256] = 3.0;
 
-        let input = gpu.upload(&values)?;
-        let output = gpu.allocate(values.len())?;
+        let input = Buffer::from_slice(&gpu, &values)?;
+        let output = Buffer::zeros(&gpu, values.len())?;
         let compiled = input.iter().exclusive_prefix_scan(monoid::ProductF32);
         compiled.compile_into(&output)?.run()?;
 
-        let actual = output.readback()?;
+        let actual = output.to_vec()?;
 
         assert_eq!(actual[0], 1.0);
         assert!(actual[1..=256].iter().all(|&x| x == 2.0));
         assert_eq!(&actual[257..], &[6.0, 6.0]);
 
         assert!(compiled.compile_into(&input).is_err());
-        assert!(compiled.compile_into(&gpu.allocate(1)?).is_err());
+        assert!(compiled.compile_into(&Buffer::zeros(&gpu, 1)?).is_err());
 
         Ok(())
     }
@@ -382,7 +382,7 @@ mod tests {
         let values = (0..4101)
             .map(|i| (i % 7) as u16 * 10000)
             .collect::<Vec<_>>();
-        let input = gpu.upload(&values)?;
+        let input = Buffer::from_slice(&gpu, &values)?;
         let mut sum = 0u16;
         let expected = values
             .iter()
@@ -393,7 +393,7 @@ mod tests {
             .collect::<Vec<_>>();
         let p = input.iter();
         assert_eq!(
-            p.inclusive_prefix_scan(monoid::SumU16).run()?.readback()?,
+            p.inclusive_prefix_scan(monoid::SumU16).run()?.to_vec()?,
             expected
         );
         Ok(())
@@ -405,7 +405,7 @@ mod tests {
         let values = (0..65539)
             .map(|i| ((i * 37 + i / 29) % 251) as u8)
             .collect::<Vec<_>>();
-        let input = gpu.upload(&values)?;
+        let input = Buffer::from_slice(&gpu, &values)?;
         let scan = Expression::<u8>::new().exclusive_prefix_scan(monoid::SumU8);
         assert!(
             scan.kernels(vec![InputBinding::Element(Type::U8)])
@@ -416,7 +416,7 @@ mod tests {
             .iter()
             .exclusive_prefix_scan(monoid::SumU8)
             .run()?
-            .readback()?;
+            .to_vec()?;
         let mut sum = 0u8;
         for (i, &x) in values.iter().enumerate() {
             assert_eq!(prefixes[i], sum, "at {i}");

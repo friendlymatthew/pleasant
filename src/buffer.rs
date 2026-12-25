@@ -8,10 +8,12 @@ use crate::{
 };
 use wgpu::BufferUsages;
 
-/// ```compile_fail
-/// use pleasant::Gpu;
+/// a fixed-length gpu buffer shared by its handles and compiled graphs
+///
+/// ```compile_fail,E0277
+/// use pleasant::{Buffer, Gpu};
 /// fn invalid(gpu: &Gpu) {
-///     let _ = gpu.allocate::<bool>(4);
+///     let _ = Buffer::<bool>::zeros(gpu, 4);
 /// }
 /// ```
 #[derive(Debug, Clone)]
@@ -43,14 +45,15 @@ impl<T: StorageType> Buffer<T> {
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
-    /// let gpu = pleasant::Gpu::new()?;
-    /// let input = gpu.upload(&[1u32, 2])?;
+    /// use pleasant::{Buffer, Gpu};
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[1u32, 2])?;
     /// let graph = input.iter().map(|x| x + 1).compile()?;
     /// let output = graph.run()?;
-    /// assert_eq!(output.readback()?, [2, 3]);
-    /// input.write(&[4, 5])?;
+    /// assert_eq!(output.to_vec()?, [2, 3]);
+    /// input.copy_from_slice(&[4, 5])?;
     /// let output = graph.run()?;
-    /// assert_eq!(output.readback()?, [5, 6]);
+    /// assert_eq!(output.to_vec()?, [5, 6]);
     /// # Ok(())
     /// # }
     /// ```
@@ -58,7 +61,15 @@ impl<T: StorageType> Buffer<T> {
         Stream::from_buffer(self)
     }
 
-    pub(crate) fn allocate(gpu: &Gpu, len: usize) -> Result<Self> {
+    /// copy a slice into a new gpu buffer
+    pub fn from_slice(gpu: &Gpu, values: &[T]) -> Result<Self> {
+        let buffer = Self::zeros(gpu, values.len())?;
+        buffer.copy_from_slice(values)?;
+        Ok(buffer)
+    }
+
+    /// create a buffer of the requested length with all elements set to zero
+    pub fn zeros(gpu: &Gpu, len: usize) -> Result<Self> {
         let limits = gpu.device().limits();
         let limit = limits
             .max_buffer_size
@@ -109,7 +120,9 @@ impl<T: StorageType> Buffer<T> {
         &self.allocation.raw
     }
 
-    pub fn write(&self, values: &[T]) -> Result<()> {
+    /// queue a full replacement of the contents without changing the allocation
+    /// the slice length must equal the buffer length
+    pub fn copy_from_slice(&self, values: &[T]) -> Result<()> {
         ensure!(
             values.len() == self.allocation.len,
             "expected {} elements, received {}",
@@ -141,7 +154,8 @@ impl<T: StorageType> Buffer<T> {
         Ok(())
     }
 
-    pub fn readback(&self) -> Result<Vec<T>> {
+    /// copy the contents to a new host vector and wait for the transfer to complete
+    pub fn to_vec(&self) -> Result<Vec<T>> {
         if self.is_empty() {
             return Ok(Vec::new());
         }
@@ -211,16 +225,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn from_slice_preserves_utf8_and_binary_values() -> Result<()> {
+        let gpu = Gpu::new()?;
+        assert_eq!(
+            Buffer::from_slice(&gpu, "é".as_bytes())?.to_vec()?,
+            [0xc3, 0xa9]
+        );
+        assert_eq!(
+            Buffer::from_slice(&gpu, &[0u8, 128, 255])?.to_vec()?,
+            [0, 128, 255]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn zeros_and_copy_from_slice_preserve_the_allocation() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let buffer = Buffer::<u16>::zeros(&gpu, 3)?;
+        let shared = buffer.clone();
+        assert_eq!(buffer.to_vec()?, [0, 0, 0]);
+        buffer.copy_from_slice(&[1, 2, 65535])?;
+        assert_eq!(shared.to_vec()?, [1, 2, 65535]);
+        assert!(buffer.copy_from_slice(&[4, 5]).is_err());
+        assert!(buffer.copy_from_slice(&[4, 5, 6, 7]).is_err());
+        assert_eq!(buffer.to_vec()?, [1, 2, 65535]);
+        Ok(())
+    }
+
+    #[test]
+    fn empty_buffers_accept_only_empty_slices() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let empty = Buffer::<u8>::from_slice(&gpu, &[])?;
+        assert!(empty.is_empty());
+        empty.copy_from_slice(&[])?;
+        assert!(empty.copy_from_slice(&[1]).is_err());
+        assert!(empty.to_vec()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn packed_buffers_align_only_the_final_word() -> Result<()> {
         let gpu = Gpu::new()?;
         let values = (0..=255u8).chain([0, 255, 1]).collect::<Vec<_>>();
-        let bytes = gpu.upload(&values)?;
+        let bytes = Buffer::from_slice(&gpu, &values)?;
         assert_eq!(bytes.raw().size(), 260);
-        assert_eq!(bytes.readback()?, values);
+        assert_eq!(bytes.to_vec()?, values);
 
-        let halves = gpu.upload(&[65535u16, 0, 1234])?;
+        let halves = Buffer::from_slice(&gpu, &[65535u16, 0, 1234])?;
         assert_eq!(halves.raw().size(), 8);
-        assert_eq!(halves.readback()?, [65535, 0, 1234]);
+        assert_eq!(halves.to_vec()?, [65535, 0, 1234]);
         Ok(())
     }
 }

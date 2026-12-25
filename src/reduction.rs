@@ -118,7 +118,7 @@ impl<O: StorageType> Reduction<O> {
                 return Ok(Commands::Compute(dispatches));
             }
 
-            let next = gpu.allocate::<O>(summaries)?;
+            let next = Buffer::<O>::zeros(gpu, summaries)?;
             dispatches.push(pass.prepare_dispatch(gpu, inputs, &next)?);
             previous = Some(next);
         }
@@ -175,7 +175,7 @@ mod tests {
     fn enumerate_uses_the_element_index_in_the_initial_pass_only() -> Result<()> {
         let gpu = Gpu::new()?;
         let values = (0..4099u32).map(|i| i % 13).collect::<Vec<_>>();
-        let input = gpu.upload(&values)?;
+        let input = Buffer::from_slice(&gpu, &values)?;
 
         let reduction = Expression::<u32>::new()
             .enumerate()
@@ -196,7 +196,7 @@ mod tests {
             .map(|(i, x)| (i + 1) * x)
             .reduce(monoid::SumU32)
             .run()?
-            .readback()?;
+            .to_vec()?;
         let expected = values
             .iter()
             .enumerate()
@@ -295,7 +295,7 @@ mod tests {
         let values = (0..4101)
             .map(|i| (i % 7) as u16 * 10000)
             .collect::<Vec<_>>();
-        let input = gpu.upload(&values)?;
+        let input = Buffer::from_slice(&gpu, &values)?;
         let reduction = Expression::<u16>::new().reduce(monoid::SumU16);
         assert!(
             !reduction
@@ -304,10 +304,7 @@ mod tests {
         );
         assert!(!reduction.partial_wgsl().contains("atomic"));
         let sum = values.into_iter().fold(0u16, u16::wrapping_add);
-        assert_eq!(
-            input.iter().reduce(monoid::SumU16).run()?.readback()?,
-            [sum]
-        );
+        assert_eq!(input.iter().reduce(monoid::SumU16).run()?.to_vec()?, [sum]);
         Ok(())
     }
 
@@ -317,7 +314,7 @@ mod tests {
         let values = (0..65539)
             .map(|i| ((i * 37 + i / 29) % 251) as u8)
             .collect::<Vec<_>>();
-        let input = gpu.upload(&values)?;
+        let input = Buffer::from_slice(&gpu, &values)?;
         let reduction = Expression::<u8>::new().reduce(monoid::SumU8);
         assert!(
             !reduction
@@ -326,7 +323,7 @@ mod tests {
         );
         assert!(!reduction.partial_wgsl().contains("atomic"));
         let sum = values.into_iter().fold(0u8, u8::wrapping_add);
-        assert_eq!(input.iter().reduce(monoid::SumU8).run()?.readback()?, [sum]);
+        assert_eq!(input.iter().reduce(monoid::SumU8).run()?.to_vec()?, [sum]);
         Ok(())
     }
 }

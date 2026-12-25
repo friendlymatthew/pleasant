@@ -13,7 +13,7 @@ use std::rc::Rc;
 /// an extension trait can work with any input shape that yields the same element type
 ///
 /// ```
-/// use pleasant::{Gpu, Stream, monoid::SumF32};
+/// use pleasant::{Buffer, Gpu, Stream, monoid::SumF32};
 ///
 /// trait EnergyExt<'a> {
 ///     fn running_energy(&self) -> Stream<'a, f32>;
@@ -27,15 +27,15 @@ use std::rc::Rc;
 ///
 /// # fn main() -> anyhow::Result<()> {
 /// let gpu = Gpu::new()?;
-/// let a = gpu.upload(&[2.0f32, 4.0, 6.0])?;
-/// let b = gpu.upload(&[1.0f32, 2.0, 3.0])?;
+/// let a = Buffer::from_slice(&gpu, &[2.0f32, 4.0, 6.0])?;
+/// let b = Buffer::from_slice(&gpu, &[1.0f32, 2.0, 3.0])?;
 /// let graph = a.iter()
 ///     .zip(&b.iter())
 ///     .map(|(x, y)| x - y)
 ///     .running_energy()
 ///     .compile()?;
 /// let energy = graph.run()?;
-/// assert_eq!(energy.readback()?, [1.0, 5.0, 14.0]);
+/// assert_eq!(energy.to_vec()?, [1.0, 5.0, 14.0]);
 /// # Ok(())
 /// # }
 /// ```
@@ -50,11 +50,12 @@ impl<'a, O: Shape> Stream<'a, O> {
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
-    /// let gpu = pleasant::Gpu::new()?;
-    /// let input = gpu.upload(&[3u32, 1, 2])?;
+    /// use pleasant::{Buffer, Gpu};
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[3u32, 1, 2])?;
     /// let graph = input.iter().enumerate().map(|(i, x)| i + x).compile()?;
     /// let output = graph.run()?;
-    /// assert_eq!(output.readback()?, [3, 2, 4]);
+    /// assert_eq!(output.to_vec()?, [3, 2, 4]);
     /// # Ok(())
     /// # }
     /// ```
@@ -74,12 +75,12 @@ impl<'a, O: Shape> Stream<'a, O> {
     /// shared sources with the same access mode reuse one binding
     ///
     /// ```
-    /// use pleasant::Gpu;
+    /// use pleasant::{Buffer, Gpu};
     /// # fn main() -> anyhow::Result<()> {
     /// let gpu = Gpu::new()?;
-    /// let values = gpu.upload(&[2u32, 4, 6])?;
-    /// let weights = gpu.upload(&[1u32, 2, 3])?;
-    /// let offsets = gpu.upload(&[10u32, 20])?;
+    /// let values = Buffer::from_slice(&gpu, &[2u32, 4, 6])?;
+    /// let weights = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
+    /// let offsets = Buffer::from_slice(&gpu, &[10u32, 20])?;
     /// let graph = values.iter()
     ///     .zip(&weights.iter())
     ///     .enumerate()
@@ -87,7 +88,7 @@ impl<'a, O: Shape> Stream<'a, O> {
     ///     .map(|((i, (x, w)), table)| x * w + table.get(i).unwrap_or(0u32))
     ///     .compile()?;
     /// let output = graph.run()?;
-    /// assert_eq!(output.readback()?, [12, 28, 18]);
+    /// assert_eq!(output.to_vec()?, [12, 28, 18]);
     /// # Ok(())
     /// # }
     /// ```
@@ -115,13 +116,14 @@ impl<'a, O: Shape> Stream<'a, O> {
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
-    /// let gpu = pleasant::Gpu::new()?;
-    /// let indices = gpu.upload(&[1u32, 0, 5])?;
-    /// let values = gpu.upload(&[2.0f32, 4.0])?;
+    /// use pleasant::{Buffer, Gpu};
+    /// let gpu = Gpu::new()?;
+    /// let indices = Buffer::from_slice(&gpu, &[1u32, 0, 5])?;
+    /// let values = Buffer::from_slice(&gpu, &[2.0f32, 4.0])?;
     /// let graph = indices.iter().with_buffer(&values)
     ///     .map(|(i, table)| table.get(i).unwrap_or(-1.0f32)).compile()?;
     /// let output = graph.run()?;
-    /// assert_eq!(output.readback()?, [4.0, 2.0, -1.0]);
+    /// assert_eq!(output.to_vec()?, [4.0, 2.0, -1.0]);
     /// # Ok(())
     /// # }
     /// ```
@@ -160,12 +162,13 @@ impl<'a, O: Shape> Stream<'a, O> {
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
-    /// let gpu = pleasant::Gpu::new()?;
-    /// let input = gpu.upload(&[3u32, 1, 2])?;
+    /// use pleasant::{Buffer, Gpu};
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[3u32, 1, 2])?;
     /// let graph = input.iter().map(|x| (x, [x, x * x]))
     ///     .map(|(x, [_, square])| x + square).compile()?;
     /// let output = graph.run()?;
-    /// assert_eq!(output.readback()?, [12, 2, 6]);
+    /// assert_eq!(output.to_vec()?, [12, 2, 6]);
     /// # Ok(())
     /// # }
     /// ```
@@ -186,11 +189,11 @@ impl<'a, T: StorageType + Integer> Stream<'a, T> {
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
-    /// use pleasant::{Gpu, monoid::SumU32};
+    /// use pleasant::{Buffer, Gpu, monoid::SumU32};
     /// let gpu = Gpu::new()?;
-    /// let bytes = gpu.upload(&[200u8, 100])?;
+    /// let bytes = Buffer::from_slice(&gpu, &[200u8, 100])?;
     /// let graph = bytes.iter().cast::<u32>().reduce(SumU32).compile()?;
-    /// assert_eq!(graph.run()?.readback()?, [300]);
+    /// assert_eq!(graph.run()?.to_vec()?, [300]);
     /// # Ok(())
     /// # }
     /// ```
@@ -224,11 +227,12 @@ impl<'a, O: StorageType> Stream<'a, O> {
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
-    /// let gpu = pleasant::Gpu::new()?;
-    /// let input = gpu.upload(&[3u32, 1, 2])?;
+    /// use pleasant::{Buffer, Gpu};
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[3u32, 1, 2])?;
     /// let graph = input.iter().map(|x| x * 2).compile()?;
     /// let output = graph.run()?;
-    /// assert_eq!(output.readback()?, [6, 2, 4]);
+    /// assert_eq!(output.to_vec()?, [6, 2, 4]);
     /// # Ok(())
     /// # }
     /// ```
@@ -256,12 +260,13 @@ impl<'a, O: StorageType> Stream<'a, O> {
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
-    /// let gpu = pleasant::Gpu::new()?;
-    /// let input = gpu.upload(&[1u32, 2])?;
-    /// let output = gpu.upload(&[0u32, 0])?;
+    /// use pleasant::{Buffer, Gpu};
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[1u32, 2])?;
+    /// let output = Buffer::from_slice(&gpu, &[0u32, 0])?;
     /// let graph = input.iter().map(|x| x * 2).compile_into(&output)?;
     /// graph.run()?;
-    /// assert_eq!(output.readback()?, [2, 4]);
+    /// assert_eq!(output.to_vec()?, [2, 4]);
     /// # Ok(())
     /// # }
     /// ```
@@ -301,16 +306,16 @@ impl<'a, O: StorageType> Stream<'a, O> {
 /// each call prepares an independent graph
 ///
 /// ```
-/// use pleasant::{Compile, Gpu, monoid::SumU32};
+/// use pleasant::{Buffer, Compile, Gpu, monoid::SumU32};
 /// # fn main() -> anyhow::Result<()> {
 /// let gpu = Gpu::new()?;
-/// let input = gpu.upload(&[1u32, 2, 3])?;
+/// let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
 /// let sums = input.iter().inclusive_prefix_scan(SumU32);
 /// let branches = (sums.map(|x| x * 2), sums.map(|x| x + 1));
 /// let graph = branches.compile()?;
 /// let (double, next) = graph.run()?;
-/// assert_eq!(double.readback()?, [2, 6, 12]);
-/// assert_eq!(next.readback()?, [2, 4, 7]);
+/// assert_eq!(double.to_vec()?, [2, 6, 12]);
+/// assert_eq!(next.to_vec()?, [2, 4, 7]);
 /// # Ok(())
 /// # }
 /// ```
@@ -363,11 +368,12 @@ impl<'a, O: StorageType> Stream<'a, O> {
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
-    /// let gpu = pleasant::Gpu::new()?;
-    /// let input = gpu.upload(&[3u32, 1, 2])?;
+    /// use pleasant::{Buffer, Gpu};
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[3u32, 1, 2])?;
     /// let graph = input.iter().find_previous(pleasant::monoid::MinU32, |a, b| a.lt(b)).compile()?;
     /// let output = graph.run()?;
-    /// assert_eq!(output.readback()?, [u32::MAX, u32::MAX, 1]);
+    /// assert_eq!(output.to_vec()?, [u32::MAX, u32::MAX, 1]);
     /// # Ok(())
     /// # }
     /// ```
@@ -391,11 +397,12 @@ impl<'a, O: StorageType> Stream<'a, O> {
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
-    /// let gpu = pleasant::Gpu::new()?;
-    /// let input = gpu.upload(&[3u32, 1, 2])?;
+    /// use pleasant::{Buffer, Gpu};
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[3u32, 1, 2])?;
     /// let graph = input.iter().map(|x| x * 2).reduce(pleasant::monoid::SumU32).compile()?;
     /// let output = graph.run()?;
-    /// assert_eq!(output.readback()?, [12]);
+    /// assert_eq!(output.to_vec()?, [12]);
     /// # Ok(())
     /// # }
     /// ```
@@ -414,11 +421,12 @@ impl<'a, O: StorageType> Stream<'a, O> {
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
-    /// let gpu = pleasant::Gpu::new()?;
-    /// let input = gpu.upload(&[3u32, 1, 2])?;
+    /// use pleasant::{Buffer, Gpu};
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[3u32, 1, 2])?;
     /// let graph = input.iter().inclusive_prefix_scan(pleasant::monoid::SumU32).compile()?;
     /// let output = graph.run()?;
-    /// assert_eq!(output.readback()?, [3, 4, 6]);
+    /// assert_eq!(output.to_vec()?, [3, 4, 6]);
     /// # Ok(())
     /// # }
     /// ```
@@ -430,11 +438,12 @@ impl<'a, O: StorageType> Stream<'a, O> {
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
-    /// let gpu = pleasant::Gpu::new()?;
-    /// let input = gpu.upload(&[3u32, 1, 2])?;
+    /// use pleasant::{Buffer, Gpu};
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[3u32, 1, 2])?;
     /// let graph = input.iter().exclusive_prefix_scan(pleasant::monoid::SumU32).compile()?;
     /// let output = graph.run()?;
-    /// assert_eq!(output.readback()?, [0, 3, 4]);
+    /// assert_eq!(output.to_vec()?, [0, 3, 4]);
     /// # Ok(())
     /// # }
     /// ```
@@ -462,7 +471,7 @@ mod tests {
         macro_rules! check {
             ($values:expr) => {{
                 let values = $values;
-                let input = gpu.upload(&values)?;
+                let input = Buffer::from_slice(&gpu, &values)?;
                 let stream = input.iter();
                 let graph = (
                     stream.cast::<u8>(),
@@ -472,10 +481,10 @@ mod tests {
                 )
                     .compile()?;
                 let (bytes, halves, unsigned, signed) = graph.run()?;
-                assert_eq!(bytes.readback()?, values.map(|x| x as u8));
-                assert_eq!(halves.readback()?, values.map(|x| x as u16));
-                assert_eq!(unsigned.readback()?, values.map(|x| x as u32));
-                assert_eq!(signed.readback()?, values.map(|x| x as i32));
+                assert_eq!(bytes.to_vec()?, values.map(|x| x as u8));
+                assert_eq!(halves.to_vec()?, values.map(|x| x as u16));
+                assert_eq!(unsigned.to_vec()?, values.map(|x| x as u32));
+                assert_eq!(signed.to_vec()?, values.map(|x| x as i32));
             }};
         }
         check!([0u8, 1, 127, 128, 255]);
@@ -498,35 +507,35 @@ mod tests {
     fn narrowing_takes_effect_before_fused_arithmetic_and_zip() -> Result<()> {
         let gpu = Gpu::new()?;
         let values = [-1i32, 256, 511, 65537, i32::MIN];
-        let input = gpu.upload(&values)?;
-        let base = gpu.upload(&[1000u32; 5])?;
+        let input = Buffer::from_slice(&gpu, &values)?;
+        let base = Buffer::from_slice(&gpu, &[1000u32; 5])?;
         let narrowed = input.iter().map(|x| (x.cast::<u8>() + 1).cast::<u32>());
         let graph = base.iter().zip(&narrowed).map(|(x, y)| x + y).compile()?;
         assert_eq!(graph.dispatch_count(), 1);
-        assert_eq!(graph.run()?.readback()?, [1000, 1001, 1000, 1002, 1001]);
+        assert_eq!(graph.run()?.to_vec()?, [1000, 1001, 1000, 1002, 1001]);
         Ok(())
     }
 
     #[test]
     fn widening_fuses_into_reduction_and_replays() -> Result<()> {
         let gpu = Gpu::new()?;
-        let bytes = gpu.upload(&[255u8, 1, 2])?;
+        let bytes = Buffer::from_slice(&gpu, &[255u8, 1, 2])?;
         let graph = bytes
             .iter()
             .cast::<u32>()
             .reduce(monoid::SumU32)
             .compile()?;
         assert_eq!(graph.dispatch_count(), 1);
-        assert_eq!(graph.run()?.readback()?, [258]);
-        bytes.write(&[255, 255, 255])?;
-        assert_eq!(graph.run()?.readback()?, [765]);
+        assert_eq!(graph.run()?.to_vec()?, [258]);
+        bytes.copy_from_slice(&[255, 255, 255])?;
+        assert_eq!(graph.run()?.to_vec()?, [765]);
         Ok(())
     }
 
     #[test]
     fn signed_cast_fuses_into_scan_and_identity_cast_reuses_its_output() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, u32::MAX, u32::MAX, 2])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, u32::MAX, u32::MAX, 2])?;
         let graph = input
             .iter()
             .cast::<i32>()
@@ -534,29 +543,29 @@ mod tests {
             .cast::<i32>()
             .compile()?;
         assert_eq!(graph.dispatch_count(), 1);
-        assert_eq!(graph.run()?.readback()?, [1, 0, -1, 1]);
+        assert_eq!(graph.run()?.to_vec()?, [1, 0, -1, 1]);
         Ok(())
     }
 
     #[test]
     fn zip_remaps_shared_inputs_in_reverse_order() -> Result<()> {
         let gpu = Gpu::new()?;
-        let a = gpu.upload(&[1u32, 2])?;
-        let b = gpu.upload(&[3u32, 4])?;
+        let a = Buffer::from_slice(&gpu, &[1u32, 2])?;
+        let b = Buffer::from_slice(&gpu, &[3u32, 4])?;
         let left = a.iter().zip(&b.iter());
         let right = b.iter().zip(&a.iter());
         let joined = left
             .zip(&right)
             .map(|((x, y), (z, w))| x * 1000 + y * 100 + z * 10 + w);
         assert_eq!(joined.inputs.len(), 2);
-        assert_eq!(joined.run()?.readback()?, [1331, 2442]);
+        assert_eq!(joined.run()?.to_vec()?, [1331, 2442]);
         Ok(())
     }
 
     #[test]
     fn maps_and_enumeration_share_input_metadata() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2])?;
         let stream = input.iter();
         let mapped = stream.map(|x| x + 1);
         let indexed = mapped.enumerate();
@@ -568,7 +577,7 @@ mod tests {
     #[test]
     fn repeated_zips_use_one_element_binding() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2])?;
         let mut values = input.iter();
         for _ in 0..16 {
             values = values.zip(&input.iter()).map(|(x, y)| x + y);
@@ -577,60 +586,60 @@ mod tests {
         let graph = values.compile()?;
         assert_eq!(graph.dispatch_count(), 1);
         let output = graph.run()?;
-        assert_eq!(output.readback()?, [17, 34]);
+        assert_eq!(output.to_vec()?, [17, 34]);
         Ok(())
     }
 
     #[test]
     fn repeated_lookups_share_a_binding_separate_from_element_access() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 0, 3])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 0, 3])?;
         let values = input
             .iter()
             .with_buffer(&input)
             .with_buffer(&input)
             .map(|((i, a), b)| i + a.get(i).unwrap_or(10u32) + b.get(i).unwrap_or(20u32));
         assert_eq!(values.inputs.len(), 2);
-        assert_eq!(values.run()?.readback()?, [1, 2, 33]);
+        assert_eq!(values.run()?.to_vec()?, [1, 2, 33]);
         Ok(())
     }
 
     #[test]
     fn terminal_scan_reuses_the_result_needed_by_a_branch() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2])?;
         let sums = input.iter().inclusive_prefix_scan(monoid::SumU32);
         let graph = (sums.map(|x| x * 2), sums).compile()?;
         assert_eq!(graph.dispatch_count(), 2);
         let (double, total) = graph.run()?;
-        assert_eq!(total.readback()?, [1, 3]);
-        assert_eq!(double.readback()?, [2, 6]);
-        input.write(&[2, 3])?;
+        assert_eq!(total.to_vec()?, [1, 3]);
+        assert_eq!(double.to_vec()?, [2, 6]);
+        input.copy_from_slice(&[2, 3])?;
         graph.run()?;
-        assert_eq!(total.readback()?, [2, 5]);
-        assert_eq!(double.readback()?, [4, 10]);
+        assert_eq!(total.to_vec()?, [2, 5]);
+        assert_eq!(double.to_vec()?, [4, 10]);
         Ok(())
     }
 
     #[test]
     fn terminal_output_is_cached_for_later_branches() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[2u32, 3, 4])?;
+        let input = Buffer::from_slice(&gpu, &[2u32, 3, 4])?;
         let sums = input.iter().inclusive_prefix_scan(monoid::SumU32);
         let total = sums.reduce(monoid::SumU32);
         let graph = (sums, total).compile()?;
 
         assert_eq!(graph.dispatch_count(), 2);
         let (prefixes, reduced) = graph.run()?;
-        assert_eq!(prefixes.readback()?, [2, 5, 9]);
-        assert_eq!(reduced.readback()?, [16]);
+        assert_eq!(prefixes.to_vec()?, [2, 5, 9]);
+        assert_eq!(reduced.to_vec()?, [16]);
         Ok(())
     }
 
     #[test]
     fn compile_into_shares_upstream_work_and_keeps_destinations_independent() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2, 3])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
         let sums = input.iter().inclusive_prefix_scan(monoid::SumU32);
         let total = sums.reduce(monoid::SumU32);
         let maximum = sums.reduce(monoid::MaxU32);
@@ -638,7 +647,7 @@ mod tests {
             .zip(&maximum)
             .map(|(a, b)| a + b)
             .reduce(monoid::SumU32);
-        let destination = gpu.allocate(1)?;
+        let destination = Buffer::zeros(&gpu, 1)?;
         let first = result.compile_into(&destination)?;
         let second = result.compile()?;
 
@@ -646,20 +655,20 @@ mod tests {
         assert_eq!(first.dispatch_count(), 4);
         assert_eq!(second.dispatch_count(), 4);
         first.run()?;
-        assert_eq!(destination.readback()?, [16]);
-        input.write(&[2, 3, 4])?;
+        assert_eq!(destination.to_vec()?, [16]);
+        input.copy_from_slice(&[2, 3, 4])?;
         let other = second.run()?;
-        assert_eq!(other.readback()?, [25]);
-        assert_eq!(destination.readback()?, [16]);
+        assert_eq!(other.to_vec()?, [25]);
+        assert_eq!(destination.to_vec()?, [16]);
         first.run()?;
-        assert_eq!(destination.readback()?, [25]);
+        assert_eq!(destination.to_vec()?, [25]);
         Ok(())
     }
 
     #[test]
     fn compile_into_rejects_aliases_across_stages() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2])?;
         let values = input
             .iter()
             .inclusive_prefix_scan(monoid::SumU32)
@@ -677,7 +686,7 @@ mod tests {
     #[test]
     fn zip_fuses_both_branches_of_one_scan() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2, 3])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
         let sums = input.iter().inclusive_prefix_scan(monoid::SumU32);
         let a = sums.map(|x| x * 2);
         let b = sums.map(|x| x + 1);
@@ -687,21 +696,21 @@ mod tests {
 
         assert_eq!(graph.dispatch_count(), 2);
         let output = graph.run()?;
-        assert_eq!(output.readback()?, [4, 10, 19]);
+        assert_eq!(output.to_vec()?, [4, 10, 19]);
 
-        input.write(&[4, 5, 6])?;
+        input.copy_from_slice(&[4, 5, 6])?;
         graph.run()?;
-        assert_eq!(output.readback()?, [13, 28, 46]);
+        assert_eq!(output.to_vec()?, [13, 28, 46]);
         Ok(())
     }
 
     #[test]
     fn zip_remaps_nested_right_values_and_indices() -> Result<()> {
         let gpu = Gpu::new()?;
-        let a = gpu.upload(&[1u32, 2, 3])?;
-        let b = gpu.upload(&[4u32, 5, 6])?;
-        let c = gpu.upload(&[-1i32, 1, -1])?;
-        let d = gpu.upload(&[8u32, 9, 10])?;
+        let a = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
+        let b = Buffer::from_slice(&gpu, &[4u32, 5, 6])?;
+        let c = Buffer::from_slice(&gpu, &[-1i32, 1, -1])?;
+        let d = Buffer::from_slice(&gpu, &[8u32, 9, 10])?;
         let left = a.iter().zip(&b.iter());
         let right = c
             .iter()
@@ -715,16 +724,16 @@ mod tests {
 
         assert_eq!(graph.dispatch_count(), 1);
         let output = graph.run()?;
-        assert_eq!(output.readback()?, [13, 25, 21]);
+        assert_eq!(output.to_vec()?, [13, 25, 21]);
         Ok(())
     }
 
     #[test]
     fn zipped_lookups_keep_their_own_lengths_and_fallbacks() -> Result<()> {
         let gpu = Gpu::new()?;
-        let positions = gpu.upload(&[0u32, 2, 1])?;
-        let left_table = gpu.upload(&[10u32, 20])?;
-        let right_table = gpu.upload(&[3u32, 4, 5, 6])?;
+        let positions = Buffer::from_slice(&gpu, &[0u32, 2, 1])?;
+        let left_table = Buffer::from_slice(&gpu, &[10u32, 20])?;
+        let right_table = Buffer::from_slice(&gpu, &[3u32, 4, 5, 6])?;
         let left = positions
             .iter()
             .with_buffer(&left_table)
@@ -736,16 +745,16 @@ mod tests {
         let graph = left.zip(&right).map(|(x, y)| x + y).compile()?;
         assert_eq!(graph.dispatch_count(), 1);
         let output = graph.run()?;
-        assert_eq!(output.readback()?, [14, 106, 25]);
+        assert_eq!(output.to_vec()?, [14, 106, 25]);
         Ok(())
     }
 
     #[test]
     fn chained_zip_enumerate_and_lookup_feed_a_scan() -> Result<()> {
         let gpu = Gpu::new()?;
-        let a = gpu.upload(&[1u32, 2, 3])?;
-        let b = gpu.upload(&[2u32, 3, 4])?;
-        let offsets = gpu.upload(&[10u32, 20])?;
+        let a = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
+        let b = Buffer::from_slice(&gpu, &[2u32, 3, 4])?;
+        let offsets = Buffer::from_slice(&gpu, &[10u32, 20])?;
         let graph = a
             .iter()
             .zip(&b.iter())
@@ -758,17 +767,17 @@ mod tests {
             .compile()?;
         assert_eq!(graph.dispatch_count(), 2);
         let output = graph.run()?;
-        assert_eq!(output.readback()?, [28, 82, 102]);
+        assert_eq!(output.to_vec()?, [28, 82, 102]);
         Ok(())
     }
 
     #[test]
     fn stream_binding_validation() -> Result<()> {
         let gpu = Gpu::new()?;
-        let a = gpu.upload(&[1u32, 2])?;
-        let short = gpu.upload(&[1u32])?;
-        let empty = gpu.allocate::<u32>(0)?;
-        let foreign = Gpu::new()?.upload(&[1u32, 2])?;
+        let a = Buffer::from_slice(&gpu, &[1u32, 2])?;
+        let short = Buffer::from_slice(&gpu, &[1u32])?;
+        let empty = Buffer::<u32>::zeros(&gpu, 0)?;
+        let foreign = Buffer::from_slice(&Gpu::new()?, &[1u32, 2])?;
         assert!(
             a.iter()
                 .zip(&short.iter())
@@ -797,14 +806,14 @@ mod tests {
             .compile()?;
         assert_eq!(graph.dispatch_count(), 0);
         let output = graph.run()?;
-        assert!(output.readback()?.is_empty());
+        assert!(output.to_vec()?.is_empty());
         Ok(())
     }
 
     #[test]
     fn branches_share_one_scan_per_compilation() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2, 3])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
         let branches = {
             let sums = input.iter().inclusive_prefix_scan(monoid::SumU32);
             (sums.map(|x| x * 2), sums.map(|x| x + 1))
@@ -816,26 +825,26 @@ mod tests {
         assert_eq!(first.dispatch_count(), 3);
         assert_eq!(second.dispatch_count(), 3);
         let (double, next) = first.run()?;
-        assert_eq!(double.readback()?, [2, 6, 12]);
-        assert_eq!(next.readback()?, [2, 4, 7]);
+        assert_eq!(double.to_vec()?, [2, 6, 12]);
+        assert_eq!(next.to_vec()?, [2, 4, 7]);
 
-        input.write(&[4, 5, 6])?;
+        input.copy_from_slice(&[4, 5, 6])?;
         let (other_double, other_next) = second.run()?;
-        assert_eq!(other_double.readback()?, [8, 18, 30]);
-        assert_eq!(other_next.readback()?, [5, 10, 16]);
-        assert_eq!(double.readback()?, [2, 6, 12]);
+        assert_eq!(other_double.to_vec()?, [8, 18, 30]);
+        assert_eq!(other_next.to_vec()?, [5, 10, 16]);
+        assert_eq!(double.to_vec()?, [2, 6, 12]);
 
-        input.write(&[3, 2, 1])?;
+        input.copy_from_slice(&[3, 2, 1])?;
         first.run()?;
-        assert_eq!(double.readback()?, [6, 10, 12]);
-        assert_eq!(next.readback()?, [4, 6, 7]);
+        assert_eq!(double.to_vec()?, [6, 10, 12]);
+        assert_eq!(next.to_vec()?, [4, 6, 7]);
         Ok(())
     }
 
     #[test]
     fn nested_branches_share_producers_across_output_types() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1i32, 1, -1, -1])?;
+        let input = Buffer::from_slice(&gpu, &[1i32, 1, -1, -1])?;
         let depths = input.iter().exclusive_prefix_scan(monoid::SumI32);
         let parents = depths.find_previous(monoid::MinI32, |a, b| a.lt(b));
         let graph = (
@@ -848,16 +857,16 @@ mod tests {
         // one scan, one search, three output maps
         assert_eq!(graph.dispatch_count(), 5);
         let (levels, indices, flags) = graph.run()?;
-        assert_eq!(levels.readback()?, [1i32, 2, 3, 2]);
-        assert_eq!(indices.readback()?, [0u32, 0, 1, 0]);
-        assert_eq!(flags.readback()?, [0u32, 1, 1, 1]);
+        assert_eq!(levels.to_vec()?, [1i32, 2, 3, 2]);
+        assert_eq!(indices.to_vec()?, [0u32, 0, 1, 0]);
+        assert_eq!(flags.to_vec()?, [0u32, 1, 1, 1]);
         Ok(())
     }
 
     #[test]
     fn identical_scan_calls_keep_distinct_bindings_and_outputs() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2, 3])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
         let first = input.iter().inclusive_prefix_scan(monoid::SumU32);
         let second = input.iter().inclusive_prefix_scan(monoid::SumU32);
         let joined = first.zip(&second).map(|(x, y)| x + y);
@@ -867,30 +876,30 @@ mod tests {
         assert_eq!(graph.dispatch_count(), 3);
         let (sum, a, b) = graph.run()?;
         assert_ne!(a.raw(), b.raw());
-        assert_eq!(sum.readback()?, [2, 6, 12]);
-        assert_eq!(a.readback()?, [1, 3, 6]);
-        assert_eq!(b.readback()?, [1, 3, 6]);
+        assert_eq!(sum.to_vec()?, [2, 6, 12]);
+        assert_eq!(a.to_vec()?, [1, 3, 6]);
+        assert_eq!(b.to_vec()?, [1, 3, 6]);
         Ok(())
     }
 
     #[test]
     fn separate_scans_are_not_aliased() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[2u32, 3, 4])?;
+        let input = Buffer::from_slice(&gpu, &[2u32, 3, 4])?;
         let sums = input.iter().inclusive_prefix_scan(monoid::SumU32);
         let products = input.iter().inclusive_prefix_scan(monoid::ProductU32);
         let graph = (sums.map(|x| x + 1), products.map(|x| x + 1)).compile()?;
         assert_eq!(graph.dispatch_count(), 4);
         let (a, b) = graph.run()?;
-        assert_eq!(a.readback()?, [3, 6, 10]);
-        assert_eq!(b.readback()?, [3, 7, 25]);
+        assert_eq!(a.to_vec()?, [3, 6, 10]);
+        assert_eq!(b.to_vec()?, [3, 7, 25]);
         Ok(())
     }
 
     #[test]
     fn tuple_compilation_rejects_mixed_devices() -> Result<()> {
-        let a = Gpu::new()?.upload(&[1u32])?;
-        let b = Gpu::new()?.upload(&[2u32])?;
+        let a = Buffer::from_slice(&Gpu::new()?, &[1u32])?;
+        let b = Buffer::from_slice(&Gpu::new()?, &[2u32])?;
         let error = (a.iter(), b.iter()).compile().unwrap_err();
         assert!(error.to_string().contains("same GPU device"));
         Ok(())
@@ -900,7 +909,7 @@ mod tests {
     fn encoded_tuple_outputs_survive_the_graph() -> Result<()> {
         let gpu = Gpu::new()?;
         let (sums, total) = {
-            let input = gpu.upload(&[1i32, -2, 4])?;
+            let input = Buffer::from_slice(&gpu, &[1i32, -2, 4])?;
             let graph = (
                 input.iter().inclusive_prefix_scan(monoid::SumI32),
                 input.iter().reduce(monoid::SumI32),
@@ -908,44 +917,44 @@ mod tests {
                 .compile()?;
             gpu.submit(|encoder| graph.encode(encoder))?
         };
-        assert_eq!(sums.readback()?, [1, -1, 3]);
-        assert_eq!(total.readback()?, [3]);
+        assert_eq!(sums.to_vec()?, [1, -1, 3]);
+        assert_eq!(total.to_vec()?, [3]);
         Ok(())
     }
 
     #[test]
     fn compile_into_leaves_the_destination_untouched_until_run() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[2u32, 4])?;
-        let destination = gpu.upload(&[99u32])?;
+        let input = Buffer::from_slice(&gpu, &[2u32, 4])?;
+        let destination = Buffer::from_slice(&gpu, &[99u32])?;
         let graph = input
             .iter()
             .reduce(monoid::SumU32)
             .compile_into(&destination)?;
-        assert_eq!(destination.readback()?, [99]);
+        assert_eq!(destination.to_vec()?, [99]);
         let output = graph.run()?;
         assert_eq!(destination.raw(), output.raw());
         drop(graph);
-        assert_eq!(output.readback()?, [6]);
+        assert_eq!(output.to_vec()?, [6]);
         Ok(())
     }
 
     #[test]
     fn fused_maps_and_replay() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2, 3])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
 
         let g = input.iter().map(|x| x * 2).map(|x| x + 1).compile()?;
 
         assert_eq!(g.dispatch_count(), 1);
         let o = g.run()?;
-        assert_eq!(o.readback()?, [3, 5, 7]);
+        assert_eq!(o.to_vec()?, [3, 5, 7]);
 
-        input.write(&[4, 5, 6])?;
+        input.copy_from_slice(&[4, 5, 6])?;
 
         let replayed = g.run()?;
         assert_eq!(o.raw(), replayed.raw());
-        assert_eq!(o.readback()?, [9, 11, 13]);
+        assert_eq!(o.to_vec()?, [9, 11, 13]);
 
         Ok(())
     }
@@ -953,7 +962,7 @@ mod tests {
     #[test]
     fn fused_prefix_scan_and_replay() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2, 3])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
 
         let graph = input
             .iter()
@@ -965,12 +974,12 @@ mod tests {
         assert_eq!(graph.dispatch_count(), 2);
 
         let output = graph.run()?;
-        assert_eq!(output.readback()?, [3, 7, 13]);
+        assert_eq!(output.to_vec()?, [3, 7, 13]);
 
-        input.write(&[4, 5, 6])?;
+        input.copy_from_slice(&[4, 5, 6])?;
 
         graph.run()?;
-        assert_eq!(output.readback()?, [9, 19, 31]);
+        assert_eq!(output.to_vec()?, [9, 19, 31]);
 
         Ok(())
     }
@@ -978,7 +987,7 @@ mod tests {
     #[test]
     fn exclusive_scan_fuses_maps_and_replays() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2, 3])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
         let graph = input
             .iter()
             .map(|x| x * 2)
@@ -988,50 +997,50 @@ mod tests {
 
         assert_eq!(graph.dispatch_count(), 2);
         let output = graph.run()?;
-        assert_eq!(output.readback()?, [1, 3, 7]);
+        assert_eq!(output.to_vec()?, [1, 3, 7]);
 
-        input.write(&[4, 5, 6])?;
+        input.copy_from_slice(&[4, 5, 6])?;
         graph.run()?;
-        assert_eq!(output.readback()?, [1, 9, 19]);
+        assert_eq!(output.to_vec()?, [1, 9, 19]);
         Ok(())
     }
 
     #[test]
     fn exclusive_scan_starts_with_product_identity() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[2u32, 3, 5, 7])?;
+        let input = Buffer::from_slice(&gpu, &[2u32, 3, 5, 7])?;
         let graph = input
             .iter()
             .exclusive_prefix_scan(monoid::ProductU32)
             .compile()?;
 
         let output = graph.run()?;
-        assert_eq!(output.readback()?, [1, 2, 6, 30]);
+        assert_eq!(output.to_vec()?, [1, 2, 6, 30]);
         Ok(())
     }
 
     #[test]
     fn find_previous_uses_nearest_strict_match_on_replay() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[3i32, -1, 2, 2, 4])?;
+        let input = Buffer::from_slice(&gpu, &[3i32, -1, 2, 2, 4])?;
         let graph = input
             .iter()
             .find_previous(monoid::MinI32, |prev, curr| prev.lt(curr))
             .compile()?;
 
         let indices = graph.run()?;
-        assert_eq!(indices.readback()?, [u32::MAX, u32::MAX, 1, 1, 3]);
+        assert_eq!(indices.to_vec()?, [u32::MAX, u32::MAX, 1, 1, 3]);
 
-        input.write(&[5, 4, 3, 2, 1])?;
+        input.copy_from_slice(&[5, 4, 3, 2, 1])?;
         graph.run()?;
-        assert_eq!(indices.readback()?, [u32::MAX; 5]);
+        assert_eq!(indices.to_vec()?, [u32::MAX; 5]);
         Ok(())
     }
 
     #[test]
     fn find_previous_on_exclusive_depths() -> Result<()> {
         let gpu = Gpu::new()?;
-        let deltas = gpu.upload(&[1i32, 1, -1, 1, 1, -1, -1, -1])?;
+        let deltas = Buffer::from_slice(&gpu, &[1i32, 1, -1, 1, 1, -1, -1, -1])?;
         let graph = deltas
             .iter()
             .exclusive_prefix_scan(monoid::SumI32)
@@ -1039,7 +1048,7 @@ mod tests {
             .compile()?;
 
         let parents = graph.run()?;
-        assert_eq!(parents.readback()?, [u32::MAX, 0, 1, 0, 3, 4, 3, 0]);
+        assert_eq!(parents.to_vec()?, [u32::MAX, 0, 1, 0, 3, 4, 3, 0]);
         Ok(())
     }
 
@@ -1049,7 +1058,7 @@ mod tests {
         let mut values = [1u32; 35];
         values[1] = 2;
         values[33] = 2;
-        let input = gpu.upload(&values)?;
+        let input = Buffer::from_slice(&gpu, &values)?;
         let graph = input
             .iter()
             .map(|x| x & 2)
@@ -1061,14 +1070,14 @@ mod tests {
         let mut expected = [1u32; 35];
         expected[..2].fill(0);
         expected[34] = 33;
-        assert_eq!(indices.readback()?, expected);
+        assert_eq!(indices.to_vec()?, expected);
         Ok(())
     }
 
     #[test]
     fn empty_find_previous_has_no_dispatches() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.allocate::<i32>(0)?;
+        let input = Buffer::<i32>::zeros(&gpu, 0)?;
         let graph = input
             .iter()
             .find_previous(monoid::MinI32, |prev, curr| prev.lt(curr))
@@ -1076,14 +1085,14 @@ mod tests {
 
         assert_eq!(graph.dispatch_count(), 0);
         let indices = graph.run()?;
-        assert!(indices.readback()?.is_empty());
+        assert!(indices.to_vec()?.is_empty());
         Ok(())
     }
 
     #[test]
     fn reduction_fuses_input_map_and_replays() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2, 3])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
         let graph = input
             .iter()
             .map(|x| x * x)
@@ -1095,18 +1104,18 @@ mod tests {
         assert_eq!(graph.dispatch_count(), 2);
         let output = graph.run()?;
         assert_eq!(output.len(), 1);
-        assert_eq!(output.readback()?, [15]);
+        assert_eq!(output.to_vec()?, [15]);
 
-        input.write(&[4, 5, 6])?;
+        input.copy_from_slice(&[4, 5, 6])?;
         graph.run()?;
-        assert_eq!(output.readback()?, [78]);
+        assert_eq!(output.to_vec()?, [78]);
         Ok(())
     }
 
     #[test]
     fn reduce_mapped_prefixes() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2, 3])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
         let graph = input
             .iter()
             .inclusive_prefix_scan(monoid::SumU32)
@@ -1115,18 +1124,18 @@ mod tests {
             .compile()?;
 
         let output = graph.run()?;
-        assert_eq!(output.readback()?, [46]); // 1² + 3² + 6²
+        assert_eq!(output.to_vec()?, [46]); // 1² + 3² + 6²
         Ok(())
     }
 
     #[test]
     fn empty_stream_reduces_to_product_identity() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.allocate::<u32>(0)?;
+        let input = Buffer::<u32>::zeros(&gpu, 0)?;
         let graph = input.iter().reduce(monoid::ProductU32).compile()?;
 
         let output = graph.run()?;
-        assert_eq!(output.readback()?, [1]);
+        assert_eq!(output.to_vec()?, [1]);
         Ok(())
     }
 
@@ -1135,11 +1144,11 @@ mod tests {
         let gpu = Gpu::new()?;
         let mut values = vec![1u32; 65_537];
         values[65_536] = 7;
-        let input = gpu.upload(&values)?;
+        let input = Buffer::from_slice(&gpu, &values)?;
         let graph = input.iter().reduce(monoid::SumU32).compile()?;
 
         let output = graph.run()?;
-        assert_eq!(output.readback()?, [65_543]);
+        assert_eq!(output.to_vec()?, [65_543]);
         Ok(())
     }
 }

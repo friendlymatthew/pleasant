@@ -165,7 +165,7 @@ impl ComputeGraphBuilder {
             );
             output.clone()
         } else {
-            self.gpu.allocate(expected)?
+            Buffer::zeros(&self.gpu, expected)?
         };
         if !output.is_empty() {
             self.push(operation.prepare(&self.gpu, &inputs, &output)?);

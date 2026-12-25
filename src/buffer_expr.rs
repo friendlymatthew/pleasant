@@ -117,9 +117,9 @@ mod tests {
     #[test]
     fn lookup_is_read_only_and_reusable() -> Result<()> {
         let gpu = Gpu::new()?;
-        let indices = gpu.upload(&[2u32, 0, 2, 3, u32::MAX])?;
-        let values = gpu.upload(&[11i32, 13, 17])?;
-        let output = gpu.allocate::<i32>(5)?;
+        let indices = Buffer::from_slice(&gpu, &[2u32, 0, 2, 3, u32::MAX])?;
+        let values = Buffer::from_slice(&gpu, &[11i32, 13, 17])?;
+        let output = Buffer::<i32>::zeros(&gpu, 5)?;
         let lookup = indices
             .iter()
             .with_buffer(&values)
@@ -130,13 +130,13 @@ mod tests {
         assert_eq!(plan.dispatch_count(), 1);
         plan.run()?;
 
-        assert_eq!(output.readback()?, [17, 11, 17, -1, -1]);
-        assert_eq!(indices.readback()?, [2, 0, 2, 3, u32::MAX]);
-        assert_eq!(values.readback()?, [11, 13, 17]);
+        assert_eq!(output.to_vec()?, [17, 11, 17, -1, -1]);
+        assert_eq!(indices.to_vec()?, [2, 0, 2, 3, u32::MAX]);
+        assert_eq!(values.to_vec()?, [11, 13, 17]);
 
-        values.write(&[1, 2, 3])?;
+        values.copy_from_slice(&[1, 2, 3])?;
         plan.run()?;
-        assert_eq!(output.readback()?, [3, 1, 3, -1, -1]);
+        assert_eq!(output.to_vec()?, [3, 1, 3, -1, -1]);
         Ok(())
     }
 
@@ -164,11 +164,11 @@ mod tests {
                 })
         }
 
-        let indices = gpu.upload(&[0u32, 1])?;
-        let fallback = gpu.upload(&[5u32, 6])?;
-        let empty = gpu.allocate::<u32>(0)?;
-        let one = gpu.upload(&[9u32])?;
-        let long = gpu.upload(&[7u32, 8, 9])?;
+        let indices = Buffer::from_slice(&gpu, &[0u32, 1])?;
+        let fallback = Buffer::from_slice(&gpu, &[5u32, 6])?;
+        let empty = Buffer::<u32>::zeros(&gpu, 0)?;
+        let one = Buffer::from_slice(&gpu, &[9u32])?;
+        let long = Buffer::from_slice(&gpu, &[7u32, 8, 9])?;
 
         for inputs in [
             (&indices, &empty, &fallback, &one),
@@ -181,13 +181,13 @@ mod tests {
         assert_eq!(
             pipeline((&indices, &one, &fallback, &one))
                 .run()?
-                .readback()?,
+                .to_vec()?,
             [1018, 1106]
         );
         assert_eq!(
             pipeline((&indices, &long, &fallback, &long))
                 .run()?
-                .readback()?,
+                .to_vec()?,
             [3014, 3016]
         );
         assert!(
@@ -204,7 +204,7 @@ mod tests {
         );
 
         let other = Gpu::new()?;
-        let foreign = other.allocate(1)?;
+        let foreign = Buffer::zeros(&other, 1)?;
         assert!(
             pipeline((&indices, &foreign, &fallback, &long))
                 .run()
@@ -216,8 +216,8 @@ mod tests {
     #[test]
     fn gathers_across_scan_reduction_and_search_passes() -> Result<()> {
         let gpu = Gpu::new()?;
-        let indices = gpu.upload(&(0..4099u32).map(|i| i % 4).collect::<Vec<_>>())?;
-        let table = gpu.upload(&[1i32, 2, 3])?;
+        let indices = Buffer::from_slice(&gpu, &(0..4099u32).map(|i| i % 4).collect::<Vec<_>>())?;
+        let table = Buffer::from_slice(&gpu, &[1i32, 2, 3])?;
         let lookup = indices
             .iter()
             .with_buffer(&table)
@@ -236,10 +236,10 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        assert_eq!(scan.run()?.readback()?, prefixes);
-        assert_eq!(reduce.run()?.readback()?, [sum]);
+        assert_eq!(scan.run()?.to_vec()?, prefixes);
+        assert_eq!(reduce.run()?.to_vec()?, [sum]);
 
-        let previous = search.run()?.readback()?;
+        let previous = search.run()?.to_vec()?;
         for (i, &parent) in previous.iter().enumerate() {
             let expected = if i == 0 || i % 4 == 3 {
                 u32::MAX
@@ -257,11 +257,11 @@ mod tests {
         let gpu = Gpu::new()?;
 
         // token starts and depth before each byte of `[1, [2]]`
-        let starts = gpu.upload(&[1u32, 1, 1, 0, 1, 1, 1, 1])?;
-        let depths = gpu.upload(&[0i32, 1, 1, 1, 1, 2, 2, 1])?;
-        let ranks = gpu.allocate::<u32>(8)?;
-        let parents = gpu.allocate::<u32>(8)?;
-        let output = gpu.allocate::<u32>(8)?;
+        let starts = Buffer::from_slice(&gpu, &[1u32, 1, 1, 0, 1, 1, 1, 1])?;
+        let depths = Buffer::from_slice(&gpu, &[0i32, 1, 1, 1, 1, 2, 2, 1])?;
+        let ranks = Buffer::<u32>::zeros(&gpu, 8)?;
+        let parents = Buffer::<u32>::zeros(&gpu, 8)?;
+        let output = Buffer::<u32>::zeros(&gpu, 8)?;
 
         let scan = starts
             .iter()
@@ -285,58 +285,58 @@ mod tests {
             gather.encode(encoder);
         })?;
 
-        assert_eq!(output.readback()?, [u32::MAX, 0, 0, 0, 0, 3, 3, 0]);
+        assert_eq!(output.to_vec()?, [u32::MAX, 0, 0, 0, 0, 3, 3, 0]);
         Ok(())
     }
 
     #[test]
     fn unused_and_length_only_bindings() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[4u32, 5])?;
-        let table = gpu.upload(&[1i32, 2, 3])?;
+        let input = Buffer::from_slice(&gpu, &[4u32, 5])?;
+        let table = Buffer::from_slice(&gpu, &[1i32, 2, 3])?;
         let pipeline = input.iter().with_buffer(&table);
 
         let lengths = pipeline.map(|(_, b)| b.len());
         let unused = pipeline.map(|(x, _)| x);
 
-        assert_eq!(lengths.run()?.readback()?, [3, 3]);
-        assert_eq!(unused.run()?.readback()?, [4, 5]);
+        assert_eq!(lengths.run()?.to_vec()?, [3, 3]);
+        assert_eq!(unused.run()?.to_vec()?, [4, 5]);
         Ok(())
     }
 
     #[test]
     fn neighboring_reads_guard_wrapped_indices() -> Result<()> {
         let gpu = Gpu::new()?;
-        let values = gpu.upload(&[10u32, 20, 30])?;
+        let values = Buffer::from_slice(&gpu, &[10u32, 20, 30])?;
         let neighbors = values
             .iter()
             .enumerate()
             .with_buffer(&values)
             .map(|((i, x), data)| data.get(i - 1).unwrap_or(0) + x + data.get(i + 1).unwrap_or(0));
 
-        assert_eq!(neighbors.run()?.readback()?, [30, 60, 50]);
+        assert_eq!(neighbors.run()?.to_vec()?, [30, 60, 50]);
         Ok(())
     }
 
     #[test]
     fn packed_lookup_retains_unused_and_length_only_bindings() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[4u32, 5])?;
-        let table = gpu.upload(&[1u8, 2, 3])?;
+        let input = Buffer::from_slice(&gpu, &[4u32, 5])?;
+        let table = Buffer::from_slice(&gpu, &[1u8, 2, 3])?;
         let pipeline = input.iter().with_buffer(&table);
 
         let lengths = pipeline.map(|(_, b)| b.len());
         let unused = pipeline.map(|(x, _)| x);
 
-        assert_eq!(lengths.run()?.readback()?, [3, 3]);
-        assert_eq!(unused.run()?.readback()?, [4, 5]);
+        assert_eq!(lengths.run()?.to_vec()?, [3, 3]);
+        assert_eq!(unused.run()?.to_vec()?, [4, 5]);
         Ok(())
     }
 
     #[test]
     fn packed_lookup_excludes_tail_padding() -> Result<()> {
         let gpu = Gpu::new()?;
-        let indices = gpu.upload(&[0u32, 2, 3, 4, u32::MAX])?;
+        let indices = Buffer::from_slice(&gpu, &[0u32, 2, 3, 4, u32::MAX])?;
         let lookup = |table: &Buffer<u16>| {
             indices
                 .iter()
@@ -344,9 +344,9 @@ mod tests {
                 .map(|(i, table)| table.get(i).unwrap_or(42))
                 .run()
         };
-        let table = gpu.upload(&[65535u16, 0, 1234])?;
-        assert_eq!(lookup(&table)?.readback()?, [65535, 1234, 42, 42, 42]);
-        assert!(lookup(&gpu.allocate(0)?).is_err());
+        let table = Buffer::from_slice(&gpu, &[65535u16, 0, 1234])?;
+        assert_eq!(lookup(&table)?.to_vec()?, [65535, 1234, 42, 42, 42]);
+        assert!(lookup(&Buffer::zeros(&gpu, 0)?).is_err());
         Ok(())
     }
 }

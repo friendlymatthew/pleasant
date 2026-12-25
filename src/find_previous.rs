@@ -92,7 +92,7 @@ impl<T: StorageType> Operation<u32> for FindPrevious<T> {
         let mapped;
         let values = if let Some(transform) = transform {
             let transform = transform.compile(gpu, "pleasant search transform")?;
-            mapped = gpu.allocate::<T>(len)?;
+            mapped = Buffer::<T>::zeros(gpu, len)?;
             dispatches.push(transform.prepare_dispatch(gpu, input, &mapped)?);
             BoundInput::new(&mapped)
         } else {
@@ -104,7 +104,7 @@ impl<T: StorageType> Operation<u32> for FindPrevious<T> {
         let mut count = summarize.summary_count(len);
 
         while count > 1 {
-            levels.push(gpu.allocate::<T>(count)?);
+            levels.push(Buffer::<T>::zeros(gpu, count)?);
             count = summarize.summary_count(count);
         }
 
@@ -173,8 +173,8 @@ mod tests {
             let values = (0..n)
                 .map(|i| (i * 71 + i * i) % 113 - 56)
                 .collect::<Vec<i32>>();
-            let input = gpu.upload(&values)?;
-            let output = gpu.allocate::<u32>(values.len())?;
+            let input = Buffer::from_slice(&gpu, &values)?;
+            let output = Buffer::<u32>::zeros(&gpu, values.len())?;
             let plan = input
                 .iter()
                 .find_previous(monoid::MinI32, |a, b| a.lt(b))
@@ -189,7 +189,7 @@ mod tests {
 
             assert_eq!(plan.dispatch_count(), expected_dispatches);
             plan.run()?;
-            assert_eq!(output.readback()?, reference(&values, |a, b| a < b));
+            assert_eq!(output.to_vec()?, reference(&values, |a, b| a < b));
         }
 
         Ok(())
@@ -198,9 +198,9 @@ mod tests {
     #[test]
     fn json_parents_from_exclusive_depths() -> Result<()> {
         let gpu = Gpu::new()?;
-        let deltas = gpu.upload(&[1i32, 1, -1, 1, 1, -1, -1, -1])?;
-        let depths = gpu.allocate::<i32>(deltas.len())?;
-        let parents = gpu.allocate::<u32>(deltas.len())?;
+        let deltas = Buffer::from_slice(&gpu, &[1i32, 1, -1, 1, 1, -1, -1, -1])?;
+        let depths = Buffer::<i32>::zeros(&gpu, deltas.len())?;
+        let parents = Buffer::<u32>::zeros(&gpu, deltas.len())?;
 
         let scan = deltas
             .iter()
@@ -216,7 +216,7 @@ mod tests {
             search.encode(encoder);
         })?;
 
-        assert_eq!(parents.readback()?, [u32::MAX, 0, 1, 0, 3, 4, 3, 0]);
+        assert_eq!(parents.to_vec()?, [u32::MAX, 0, 1, 0, 3, 4, 3, 0]);
         Ok(())
     }
 
@@ -225,25 +225,25 @@ mod tests {
         let gpu = Gpu::new()?;
 
         let mut values = vec![1u32; 65_539];
-        let input = gpu.upload(&values)?;
-        let output = gpu.allocate(values.len())?;
+        let input = Buffer::from_slice(&gpu, &values)?;
+        let output = Buffer::zeros(&gpu, values.len())?;
         let plan = input
             .iter()
             .find_previous(monoid::BitOrU32, |flags, _| (flags & 2).ne(0))
             .compile_into(&output)?;
 
         plan.run()?;
-        assert_eq!(output.readback()?, vec![u32::MAX; values.len()]);
+        assert_eq!(output.to_vec()?, vec![u32::MAX; values.len()]);
 
         for i in [0, 1, 31, 32, 1023, 32769] {
             values[i] |= 2;
         }
 
-        input.write(&values)?;
+        input.copy_from_slice(&values)?;
         plan.run()?;
 
         let mut last = u32::MAX;
-        for (i, &index) in output.readback()?.iter().enumerate() {
+        for (i, &index) in output.to_vec()?.iter().enumerate() {
             assert_eq!(index, last, "at index {i}");
             if values[i] & 2 != 0 {
                 last = i as u32;
@@ -269,8 +269,8 @@ mod tests {
             .enumerate()
             .map(|(i, &x)| if i % 2 == 0 { x } else { -1.0 })
             .collect::<Vec<_>>();
-        let a = gpu.upload(&indices)?;
-        let b = gpu.upload(&floats)?;
+        let a = Buffer::from_slice(&gpu, &indices)?;
+        let b = Buffer::from_slice(&gpu, &floats)?;
 
         assert!(
             search
@@ -288,12 +288,12 @@ mod tests {
                 .map(|(i, (a, b))| i.eq(a).select(b, -1.0))
                 .find_previous(monoid::MaxF32, |a, b| a.ge(b))
                 .run()?
-                .readback()?,
+                .to_vec()?,
             reference(&values, |a, b| a >= b)
         );
         assert!(
             a.iter()
-                .zip(&gpu.upload(&[1.0f32])?.iter())
+                .zip(&Buffer::from_slice(&gpu, &[1.0f32])?.iter())
                 .map(|(_, x)| x)
                 .find_previous(monoid::MaxF32, |a, b| a.ge(b))
                 .compile()
@@ -309,12 +309,12 @@ mod tests {
         let values = (0..4101)
             .map(|i| (i % 7) as u16 * 10000)
             .collect::<Vec<_>>();
-        let input = gpu.upload(&values)?;
+        let input = Buffer::from_slice(&gpu, &values)?;
         let previous = input
             .iter()
             .find_previous(monoid::MinU16, |a, b| a.lt(b))
             .run()?
-            .readback()?;
+            .to_vec()?;
         for (i, &j) in previous.iter().enumerate() {
             assert_eq!(j, if i % 7 == 0 { u32::MAX } else { i as u32 - 1 });
         }
@@ -327,7 +327,7 @@ mod tests {
         let values = (0..65539)
             .map(|i| ((i * 37 + i / 29) % 251) as u8)
             .collect::<Vec<_>>();
-        let input = gpu.upload(&values)?;
+        let input = Buffer::from_slice(&gpu, &values)?;
         let search = Expression::<u8>::new().find_previous(monoid::MinU8, |a, b| a.lt(b));
         let (transform, summarize, search) = search.kernels(vec![InputBinding::Element(Type::U8)]);
         assert!(transform.is_none());
@@ -337,7 +337,7 @@ mod tests {
             .iter()
             .find_previous(monoid::MinU8, |a, b| a.lt(b))
             .run()?
-            .readback()?;
+            .to_vec()?;
         let mut stack: Vec<usize> = Vec::new();
         for (i, &x) in values.iter().enumerate() {
             while stack.last().is_some_and(|&j| values[j] >= x) {

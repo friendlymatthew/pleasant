@@ -153,8 +153,8 @@ mod tests {
     #[test]
     fn lookup_and_element_bindings_are_distinct() -> Result<()> {
         let gpu = Gpu::new()?;
-        let values = gpu.upload(&[1u32, 2])?;
-        let output = gpu.allocate::<u32>(2)?;
+        let values = Buffer::from_slice(&gpu, &[1u32, 2])?;
+        let output = Buffer::<u32>::zeros(&gpu, 2)?;
 
         let element = InputBinding::Element(Type::U32);
         let layout = KernelLayout::new(&[element, InputBinding::Buffer(Type::U32)], &[Type::U32]);

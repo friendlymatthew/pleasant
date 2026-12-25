@@ -193,15 +193,14 @@ mod tests {
         values[1024] = 290;
         values[2050] = 34;
 
-        let output = gpu
-            .upload(&values)?
+        let output = Buffer::from_slice(&gpu, &values)?
             .iter()
             .map(|x| x & 255)
             .map(|x| x.eq(34).select(2.0f32, 1.0f32))
             .reduce(monoid::ProductF32)
             .run()?;
 
-        assert_eq!(output.readback()?, [8.0]);
+        assert_eq!(output.to_vec()?, [8.0]);
 
         Ok(())
     }
@@ -222,8 +221,8 @@ mod tests {
             ..initial
         };
 
-        let input = gpu.upload(&[1u32; 65])?;
-        let output = gpu.allocate::<u32>(1)?;
+        let input = Buffer::from_slice(&gpu, &[1u32; 65])?;
+        let output = Buffer::<u32>::zeros(&gpu, 1)?;
         let mut builder = ComputeGraphBuilder::new(&gpu);
         builder.push(reduction.prepare_with_configs(
             &gpu,
@@ -240,7 +239,7 @@ mod tests {
 
         plan.run()?;
 
-        assert_eq!(output.readback()?, [130]);
+        assert_eq!(output.to_vec()?, [130]);
 
         Ok(())
     }
@@ -286,8 +285,8 @@ mod tests {
         values[256] = 9;
         values[128 * 128] = 10;
 
-        let input = gpu.upload(&values)?;
-        let output = gpu.allocate(1)?;
+        let input = Buffer::from_slice(&gpu, &values)?;
+        let output = Buffer::zeros(&gpu, 1)?;
         let mut builder = ComputeGraphBuilder::new(&gpu);
         builder.push(reduction.prepare_with_configs(
             &gpu,
@@ -302,7 +301,7 @@ mod tests {
 
         plan.run()?;
 
-        assert_eq!(output.readback()?, [7]);
+        assert_eq!(output.to_vec()?, [7]);
 
         Ok(())
     }
@@ -310,7 +309,7 @@ mod tests {
     #[test]
     fn built_in_reductions_match_cpu_results() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[7i32, 3, -2, 6])?;
+        let input = Buffer::from_slice(&gpu, &[7i32, 3, -2, 6])?;
         let pipeline = input.iter();
 
         for (reduction, expected) in [
@@ -325,7 +324,7 @@ mod tests {
             let output = reduction.run()?;
 
             assert_eq!(output.len(), 1);
-            assert_eq!(output.readback()?, [expected]);
+            assert_eq!(output.to_vec()?, [expected]);
         }
 
         Ok(())
@@ -349,8 +348,8 @@ mod tests {
             let values = (0..len).map(|i| (i % 31) as u32).collect::<Vec<_>>();
             let expected = values.iter().map(|x| (x + 1) * 2).sum::<u32>();
 
-            let input = gpu.upload(&values)?;
-            let output = gpu.upload(&[u32::MAX])?;
+            let input = Buffer::from_slice(&gpu, &values)?;
+            let output = Buffer::from_slice(&gpu, &[u32::MAX])?;
             let plan = input
                 .iter()
                 .map(|x| x + 1)
@@ -362,7 +361,7 @@ mod tests {
 
             plan.run()?;
 
-            assert_eq!(output.readback()?, [expected], "length {len}");
+            assert_eq!(output.to_vec()?, [expected], "length {len}");
         }
 
         Ok(())
@@ -378,10 +377,10 @@ mod tests {
 
         let limit = gpu.device().limits().max_compute_workgroups_per_dimension as usize;
         let len = (limit + 1) * config.elements_per_block() as usize + 1;
-        let input = gpu.upload(&vec![1u32; len])?;
+        let input = Buffer::from_slice(&gpu, &vec![1u32; len])?;
 
         let reduction = Expression::<u32>::new().reduce(monoid::SumU32);
-        let output = gpu.allocate(1)?;
+        let output = Buffer::zeros(&gpu, 1)?;
         let commands = reduction.prepare_with_configs(
             &gpu,
             &[BoundInput::new(&input)],
@@ -391,7 +390,7 @@ mod tests {
         )?;
         gpu.submit(|encoder| commands.encode(encoder))?;
 
-        assert_eq!(output.readback()?, [len as u32]);
+        assert_eq!(output.to_vec()?, [len as u32]);
 
         Ok(())
     }
@@ -399,8 +398,8 @@ mod tests {
     #[test]
     fn graph_replays_copy_before_compute() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[0u32])?;
-        let output = gpu.allocate::<u32>(1)?;
+        let input = Buffer::from_slice(&gpu, &[0u32])?;
+        let output = Buffer::<u32>::zeros(&gpu, 1)?;
         let double = Expression::<u32>::new().map(|x| x * 2);
         let copy = Commands::copy_identity(&gpu, 7u32, &input)?;
         let compute = double.prepare(&gpu, &[BoundInput::new(&input)], &output)?;
@@ -412,10 +411,10 @@ mod tests {
 
         assert_eq!(graph.dispatch_count(), 1);
         for value in [11, 23] {
-            input.write(&[value])?;
-            output.write(&[0])?;
+            input.copy_from_slice(&[value])?;
+            output.copy_from_slice(&[0])?;
             graph.run()?;
-            assert_eq!(output.readback()?, [14]);
+            assert_eq!(output.to_vec()?, [14]);
         }
         Ok(())
     }
@@ -423,8 +422,8 @@ mod tests {
     #[test]
     fn empty_reduction_encodes_identity_on_every_run() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.allocate::<u32>(0)?;
-        let output = gpu.upload(&[42.0f32])?;
+        let input = Buffer::<u32>::zeros(&gpu, 0)?;
+        let output = Buffer::from_slice(&gpu, &[42.0f32])?;
 
         let plan = input
             .iter()
@@ -433,16 +432,16 @@ mod tests {
             .compile_into(&output)?;
 
         assert_eq!(plan.dispatch_count(), 0);
-        assert_eq!(output.readback()?, [42.0]);
+        assert_eq!(output.to_vec()?, [42.0]);
 
         plan.run()?;
 
-        assert_eq!(output.readback()?, [1.0]);
+        assert_eq!(output.to_vec()?, [1.0]);
 
-        output.write(&[99.0])?;
+        output.copy_from_slice(&[99.0])?;
 
         let double = output.iter().map(|x| x * 2.0);
-        let result = gpu.allocate(1)?;
+        let result = Buffer::zeros(&gpu, 1)?;
         let next = double.compile_into(&result)?;
 
         gpu.submit(|encoder| {
@@ -450,7 +449,7 @@ mod tests {
             next.encode(encoder);
         })?;
 
-        assert_eq!(result.readback()?, [2.0]);
+        assert_eq!(result.to_vec()?, [2.0]);
 
         Ok(())
     }
@@ -458,20 +457,20 @@ mod tests {
     #[test]
     fn reusable_reduction_keeps_intermediates_alive() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&vec![2i32; 2049])?;
-        let output = gpu.allocate(1)?;
+        let input = Buffer::from_slice(&gpu, &vec![2i32; 2049])?;
+        let output = Buffer::zeros(&gpu, 1)?;
 
         let plan = input.iter().reduce(monoid::SumI32).compile_into(&output)?;
 
         plan.run()?;
 
-        assert_eq!(output.readback()?, [4098]);
+        assert_eq!(output.to_vec()?, [4098]);
 
-        input.write(&vec![-3; 2049])?;
+        input.copy_from_slice(&vec![-3; 2049])?;
 
         gpu.submit(|encoder| plan.encode(encoder))?;
 
-        assert_eq!(output.readback()?, [-6147]);
+        assert_eq!(output.to_vec()?, [-6147]);
 
         Ok(())
     }
@@ -479,22 +478,22 @@ mod tests {
     #[test]
     fn reduction_validates_caller_provided_buffers() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2, 3])?;
-        let output = gpu.allocate(1)?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
+        let output = Buffer::zeros(&gpu, 1)?;
         let compiled = input.iter().reduce(monoid::SumU32);
 
         compiled.compile_into(&output)?.run()?;
 
-        assert_eq!(output.readback()?, [6]);
+        assert_eq!(output.to_vec()?, [6]);
 
         for len in [0, 3] {
-            let wrong = gpu.allocate(len)?;
+            let wrong = Buffer::zeros(&gpu, len)?;
             let error = compiled.compile_into(&wrong).unwrap_err();
 
             assert!(error.to_string().contains("expected 1 output"));
         }
 
-        let foreign = Gpu::new()?.allocate(1)?;
+        let foreign = Buffer::zeros(&Gpu::new()?, 1)?;
 
         assert!(
             compiled
@@ -519,23 +518,20 @@ mod tests {
     #[test]
     fn floating_point_extrema_preserve_the_identity() -> Result<()> {
         let gpu = Gpu::new()?;
-        let empty = gpu.allocate::<f32>(0)?;
-        let input = gpu.upload(&[3.0f32, 6.0])?;
-        let negative = gpu.upload(&[-3.0f32, -6.0])?;
+        let empty = Buffer::<f32>::zeros(&gpu, 0)?;
+        let input = Buffer::from_slice(&gpu, &[3.0f32, 6.0])?;
+        let negative = Buffer::from_slice(&gpu, &[-3.0f32, -6.0])?;
         assert_eq!(
-            empty.iter().reduce(monoid::MinF32).run()?.readback()?,
+            empty.iter().reduce(monoid::MinF32).run()?.to_vec()?,
             [f32::INFINITY]
         );
         assert_eq!(
-            empty.iter().reduce(monoid::MaxF32).run()?.readback()?,
+            empty.iter().reduce(monoid::MaxF32).run()?.to_vec()?,
             [f32::NEG_INFINITY]
         );
+        assert_eq!(input.iter().reduce(monoid::MinF32).run()?.to_vec()?, [3.0]);
         assert_eq!(
-            input.iter().reduce(monoid::MinF32).run()?.readback()?,
-            [3.0]
-        );
-        assert_eq!(
-            negative.iter().reduce(monoid::MaxF32).run()?.readback()?,
+            negative.iter().reduce(monoid::MaxF32).run()?.to_vec()?,
             [-3.0]
         );
 
@@ -545,14 +541,14 @@ mod tests {
     #[test]
     fn simple_map() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2, 3, 4])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2, 3, 4])?;
 
         let double = input.iter().map(|x| x * 2);
 
         let output = double.run()?;
 
-        assert_eq!(output.readback()?, [2, 4, 6, 8]);
-        assert_eq!(input.readback()?, [1, 2, 3, 4]);
+        assert_eq!(output.to_vec()?, [2, 4, 6, 8]);
+        assert_eq!(input.to_vec()?, [1, 2, 3, 4]);
 
         Ok(())
     }
@@ -563,8 +559,8 @@ mod tests {
 
         for n in [0, 1, 255, 256, 257, 513, 10_001] {
             let values = (0..n).collect::<Vec<u32>>();
-            let input = gpu.upload(&values)?;
-            let output = gpu.allocate(values.len())?;
+            let input = Buffer::from_slice(&gpu, &values)?;
+            let output = Buffer::zeros(&gpu, values.len())?;
 
             let plan = input
                 .iter()
@@ -579,7 +575,7 @@ mod tests {
 
             let expected = values.iter().map(|x| (x & 255) * 4 + 1).collect::<Vec<_>>();
 
-            assert_eq!(output.readback()?, expected);
+            assert_eq!(output.to_vec()?, expected);
         }
 
         Ok(())
@@ -588,8 +584,8 @@ mod tests {
     #[test]
     fn run_into_classifies_bytes_with_float_output() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[34u32, 92, 65, 0, 34])?;
-        let output = gpu.allocate::<f32>(input.len())?;
+        let input = Buffer::from_slice(&gpu, &[34u32, 92, 65, 0, 34])?;
+        let output = Buffer::<f32>::zeros(&gpu, input.len())?;
 
         input
             .iter()
@@ -598,7 +594,7 @@ mod tests {
             .compile_into(&output)?
             .run()?;
 
-        assert_eq!(output.readback()?, [1.0, 2.0, 0.0, 0.0, 1.0]);
+        assert_eq!(output.to_vec()?, [1.0, 2.0, 0.0, 0.0, 1.0]);
 
         Ok(())
     }
@@ -606,19 +602,19 @@ mod tests {
     #[test]
     fn reusable_plan_outlives_compiled_pipeline() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1i32, 2, 3])?;
-        let output = gpu.allocate(3)?;
+        let input = Buffer::from_slice(&gpu, &[1i32, 2, 3])?;
+        let output = Buffer::zeros(&gpu, 3)?;
 
         let plan = input.iter().map(|x| -x).compile_into(&output)?;
 
         plan.run()?;
 
-        assert_eq!(output.readback()?, [-1, -2, -3]);
+        assert_eq!(output.to_vec()?, [-1, -2, -3]);
 
-        input.write(&[-4, 5, -6])?;
+        input.copy_from_slice(&[-4, 5, -6])?;
         plan.run()?;
 
-        assert_eq!(output.readback()?, [4, -5, 6]);
+        assert_eq!(output.to_vec()?, [4, -5, 6]);
 
         Ok(())
     }
@@ -626,7 +622,7 @@ mod tests {
     #[test]
     fn chain_gpu_buffers_and_batch_plans() -> Result<()> {
         let gpu = Gpu::new()?;
-        let input = gpu.upload(&[1u32, 2, 3, 4])?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2, 3, 4])?;
 
         let double = input.iter().map(|x| x * 2);
 
@@ -635,19 +631,19 @@ mod tests {
         let square = intermediate.iter().map(|x| x * x);
         let output = square.run()?;
 
-        assert_eq!(output.readback()?, [4, 16, 36, 64]);
+        assert_eq!(output.to_vec()?, [4, 16, 36, 64]);
 
         let first = double.compile_into(&intermediate)?;
         let second = square.compile_into(&output)?;
 
-        input.write(&[5, 6, 7, 8])?;
+        input.copy_from_slice(&[5, 6, 7, 8])?;
 
         gpu.submit(|encoder| {
             first.encode(encoder);
             second.encode(encoder);
         })?;
 
-        assert_eq!(output.readback()?, [100, 144, 196, 256]);
+        assert_eq!(output.to_vec()?, [100, 144, 196, 256]);
 
         Ok(())
     }
@@ -656,11 +652,11 @@ mod tests {
     fn rejects_invalid_buffers() -> Result<()> {
         let gpu = Gpu::new()?;
 
-        let input = gpu.allocate::<u32>(3)?;
+        let input = Buffer::<u32>::zeros(&gpu, 3)?;
         let compiled = input.iter();
 
-        let other = Gpu::new()?.allocate(3)?;
-        let short = gpu.allocate(2)?;
+        let other = Buffer::zeros(&Gpu::new()?, 3)?;
+        let short = Buffer::zeros(&gpu, 2)?;
 
         assert!(
             compiled
@@ -705,7 +701,7 @@ mod tests {
         let limit = gpu.device().limits().max_compute_workgroups_per_dimension;
         let n = (limit as usize + 1) * 256 + 1;
 
-        let input = gpu.allocate::<u32>(n)?;
+        let input = Buffer::<u32>::zeros(&gpu, n)?;
 
         gpu.queue().write_buffer(
             input.raw(),
@@ -713,7 +709,7 @@ mod tests {
             bytemuck::bytes_of(&41u32),
         );
 
-        let output = gpu.allocate(n)?;
+        let output = Buffer::zeros(&gpu, n)?;
 
         let plan = input
             .iter()
@@ -725,7 +721,7 @@ mod tests {
 
         plan.run()?;
 
-        let values = output.readback()?;
+        let values = output.to_vec()?;
 
         assert_eq!(values[n - 1], n as u32 + 41);
         assert!(
@@ -742,7 +738,7 @@ mod tests {
     fn fused_maps_compile_to_one_kernel() -> Result<()> {
         let gpu = Gpu::new()?;
 
-        let input = gpu.upload(&[257u32, 2])?;
+        let input = Buffer::from_slice(&gpu, &[257u32, 2])?;
         let graph = input
             .iter()
             .map(|x| x & 255)
@@ -751,7 +747,7 @@ mod tests {
             .compile()?;
         assert_eq!(graph.dispatch_count(), 1);
         let output = graph.run()?;
-        assert_eq!(output.readback()?, [5, 9]);
+        assert_eq!(output.to_vec()?, [5, 9]);
         Ok(())
     }
 
@@ -759,8 +755,8 @@ mod tests {
     fn packed_maps_preserve_width_and_replace_existing_words() -> Result<()> {
         let gpu = Gpu::new()?;
         let values = (0..=255u8).chain([0, 255, 1]).collect::<Vec<_>>();
-        let input = gpu.upload(&values)?;
-        let output = gpu.upload(&vec![255u8; values.len()])?;
+        let input = Buffer::from_slice(&gpu, &values)?;
+        let output = Buffer::from_slice(&gpu, &vec![255u8; values.len()])?;
         input
             .iter()
             .map(|x| x + 1)
@@ -768,7 +764,7 @@ mod tests {
             .compile_into(&output)?
             .run()?;
         assert_eq!(
-            output.readback()?,
+            output.to_vec()?,
             values
                 .iter()
                 .map(|x| {
@@ -796,8 +792,8 @@ mod tests {
         assert_eq!(shader.matches("output[word] =").count(), 1);
         assert_eq!(shader.matches("input[word]").count(), 1);
         for len in [0, 1, 2, 3, 4, 1023, 1024, 1025, 1026, 1027] {
-            let bytes = gpu.upload(&vec![42u8; len])?;
-            let flags = gpu.upload(&vec![99u16; len])?;
+            let bytes = Buffer::from_slice(&gpu, &vec![42u8; len])?;
+            let flags = Buffer::from_slice(&gpu, &vec![99u16; len])?;
             let mut expected = vec![42u8; len];
             if len > 1024 {
                 expected[1024] = 77;
@@ -809,7 +805,7 @@ mod tests {
                     .enumerate()
                     .map(|(i, (x, y))| i.eq(1024).select(77u8, y.eq(99).select(x, 0)))
                     .run()?
-                    .readback()?,
+                    .to_vec()?,
                 expected
             );
         }

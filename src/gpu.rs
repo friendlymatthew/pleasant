@@ -1,4 +1,3 @@
-use crate::{Buffer, types::StorageType};
 use anyhow::{Context, Result};
 
 /// a cloneable handle to a single wgpu device and its submission queue
@@ -32,22 +31,6 @@ impl Gpu {
 
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
-    }
-
-    pub fn upload<T: StorageType>(&self, values: &[T]) -> Result<Buffer<T>> {
-        let buffer = self.allocate(values.len())?;
-        buffer.write(values)?;
-
-        Ok(buffer)
-    }
-
-    /// Uploads packed bytes. Strings use their UTF-8 bytes.
-    pub fn upload_bytes(&self, bytes: impl AsRef<[u8]>) -> Result<Buffer<u8>> {
-        self.upload(bytes.as_ref())
-    }
-
-    pub fn allocate<T: StorageType>(&self, len: usize) -> Result<Buffer<T>> {
-        Buffer::allocate(self, len)
     }
 
     /// submit the recorded commands and return the value produced by the callback
@@ -106,22 +89,15 @@ pub(crate) fn capture_errors<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn upload_bytes_preserves_utf8_and_binary_values() -> Result<()> {
-        let gpu = Gpu::new()?;
-        assert_eq!(gpu.upload_bytes("é")?.readback()?, [0xc3, 0xa9]);
-        assert_eq!(gpu.upload_bytes([0, 128, 255])?.readback()?, [0, 128, 255]);
-        Ok(())
-    }
+    use crate::Buffer;
 
     #[test]
     fn shared_device_copies_between_buffers() -> Result<()> {
         let gpu = Gpu::new()?;
         let shared = Gpu::from_wgpu(gpu.device().clone(), gpu.queue().clone());
 
-        let source = gpu.upload(&[1u32, 2, 3, 4])?;
-        let destination = shared.allocate::<u32>(source.len())?;
+        let source = Buffer::from_slice(&gpu, &[1u32, 2, 3, 4])?;
+        let destination = Buffer::<u32>::zeros(&shared, source.len())?;
 
         shared.submit(|encoder| {
             encoder.copy_buffer_to_buffer(
@@ -133,7 +109,7 @@ mod tests {
             );
         })?;
 
-        assert_eq!(destination.readback()?, [1, 2, 3, 4]);
+        assert_eq!(destination.to_vec()?, [1, 2, 3, 4]);
 
         Ok(())
     }
@@ -141,11 +117,11 @@ mod tests {
     #[test]
     fn wait_flushes_pending_uploads() -> Result<()> {
         let gpu = Gpu::new()?;
-        let buffer = gpu.upload(&[42i32])?;
+        let buffer = Buffer::from_slice(&gpu, &[42i32])?;
 
         gpu.wait()?;
 
-        assert_eq!(buffer.readback()?, [42]);
+        assert_eq!(buffer.to_vec()?, [42]);
 
         Ok(())
     }

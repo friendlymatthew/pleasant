@@ -37,7 +37,7 @@ impl Commands {
         identity: T,
         output: &Buffer<T>,
     ) -> Result<Self> {
-        let source = gpu.upload(&[identity])?;
+        let source = Buffer::from_slice(gpu, &[identity])?;
 
         Ok(Self::CopyIdentity {
             source: source.raw().clone(),

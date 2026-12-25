@@ -9,6 +9,7 @@ repository = "https://github.com/friendlymatthew/pleasant"
 readme = "README.md"
 
 [dependencies]
+pleasant-derive = { version = "0.1.0", path = "pleasant-derive" }
 anyhow = "1"
 bytemuck = "1"
 pollster = "0.3"

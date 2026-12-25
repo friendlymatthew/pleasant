@@ -192,6 +192,40 @@ mod tests {
         source
     }
 
+    #[derive(Clone, Copy, crate::GpuStruct)]
+    #[repr(C)]
+    struct Pair {
+        a: u32,
+        b: u32,
+    }
+
+    #[test]
+    fn projected_struct_fuses_and_drops_unused_work() {
+        let pipeline = Expression::<u32>::new()
+            .map(|x| Pair::expr(x + 1, x * 99))
+            .map(|p| p.a + p.a);
+
+        let source = validated_kernel(&pipeline, vec![Element(U32)]);
+
+        assert!(!source.contains("Record_"));
+        assert!(!source.contains("99u"));
+        assert_eq!(source.matches(" + 1u").count(), 1);
+        assert_eq!(source.matches("@binding(").count(), 2);
+    }
+
+    #[test]
+    fn struct_bindings_share_one_declaration_and_no_temporary_buffer() {
+        let pipeline = Expression::<Pair>::new()
+            .map(|p| Pair::expr(p.b, p.a))
+            .map(|p| Pair::expr(p.a + 1, p.b));
+
+        let source = validated_kernel(&pipeline, vec![Element(Pair::TYPE)]);
+
+        assert_eq!(source.matches("struct Record_").count(), 1);
+        assert_eq!(source.matches("Record_u32_u32(").count(), 1);
+        assert_eq!(source.matches("@binding(").count(), 2);
+    }
+
     #[test]
     fn packed_elements_and_lookups_share_a_length_uniform() {
         let pipeline = Expression::<u8>::new()

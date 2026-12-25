@@ -15,8 +15,9 @@ impl NodeId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Lit {
+    Struct(Type, Vec<Lit>),
     Bool(bool),
     U32(u32),
     I32(i32),
@@ -94,8 +95,10 @@ pub enum UnOp {
     Not,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Node {
+    Field(NodeId, usize),
+    Construct(Vec<NodeId>),
     Arg(u32),
     Load {
         length: NodeId,
@@ -126,6 +129,14 @@ pub enum Node {
 impl Node {
     fn map_operands(self, mut map: impl FnMut(NodeId) -> NodeId) -> Self {
         match self {
+            Self::Field(base, index) => Self::Field(map(base), index),
+            Self::Construct(mut fields) => {
+                for id in &mut fields {
+                    *id = map(*id);
+                }
+
+                Self::Construct(fields)
+            }
             Self::Arg(_) | Self::Index | Self::Lit(_) => self,
             Self::Load {
                 length,
@@ -156,15 +167,21 @@ impl Node {
     }
 
     /// visits operands in argument order, including repeated uses of the same node
-    pub fn for_each_operand(self, mut visit: impl FnMut(NodeId)) {
-        self.map_operands(|id| {
+    pub fn for_each_operand(&self, mut visit: impl FnMut(NodeId)) {
+        match self {
+            Self::Construct(fields) => return fields.iter().copied().for_each(visit),
+            Self::Lit(_) => return,
+            _ => {}
+        }
+
+        self.clone().map_operands(|id| {
             visit(id);
             id
         });
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TypedNode {
     pub ty: Type,
     pub node: Node,
@@ -189,13 +206,85 @@ impl Graph {
         NodeId(new_id)
     }
 
+    // projecting a constructor bypasses it, so unused fields disappear during reachability
+    pub(crate) fn field(&self, base: NodeId, index: usize) -> NodeId {
+        let (ty, node) = {
+            let nodes = self.nodes.borrow();
+            let value = &nodes[base.index()];
+
+            let Type::Struct(types) = value.ty else {
+                unreachable!()
+            };
+
+            let node = match &value.node {
+                Node::Construct(fields) => return fields[index],
+                Node::Lit(Lit::Struct(_, fields)) => Node::Lit(fields[index].clone()),
+                _ => Node::Field(base, index),
+            };
+
+            (types[index], node)
+        };
+
+        self.push_node(TypedNode { ty, node })
+    }
+
+    // wgsl select and comparisons operate on scalars, so lower records field by field
+    pub(crate) fn select(&self, ty: Type, cond: NodeId, accept: NodeId, reject: NodeId) -> Node {
+        match ty {
+            Type::Struct(fields) => Node::Construct(
+                fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &ty)| {
+                        let node = Node::Select {
+                            cond,
+                            accept: self.field(accept, i),
+                            reject: self.field(reject, i),
+                        };
+
+                        self.push_node(TypedNode { ty, node })
+                    })
+                    .collect(),
+            ),
+            _ => Node::Select {
+                cond,
+                accept,
+                reject,
+            },
+        }
+    }
+
+    pub(crate) fn compare(&self, ty: Type, op: BinOp, lhs: NodeId, rhs: NodeId) -> NodeId {
+        let binary = |op, lhs, rhs| {
+            self.push_node(TypedNode {
+                ty: Type::Bool,
+                node: Node::Binary { op, lhs, rhs },
+            })
+        };
+
+        let Type::Struct(fields) = ty else {
+            return binary(op, lhs, rhs);
+        };
+
+        let join = if op == BinOp::Eq {
+            BinOp::And
+        } else {
+            BinOp::Or
+        };
+
+        (0..fields.len())
+            .map(|i| binary(op, self.field(lhs, i), self.field(rhs, i)))
+            .reduce(|a, b| binary(join, a, b))
+            .expect("nonempty struct")
+    }
+
     // accessing a node via NodeId should never fail
     // if:
     //  1. only Graph can construct a NodeId
     //  2. nodes are never deleted
     //  3. every node id is used with its respective graph
     pub fn get_node(&self, id: NodeId) -> TypedNode {
-        self.nodes.borrow()[id.index()]
+        self.nodes.borrow()[id.index()].clone()
     }
 
     /// visits nodes in insertion order, excluding any appended after iteration starts
@@ -294,7 +383,7 @@ mod tests {
             ty: Type::U32,
             node: Node::Arg(0),
         };
-        let x = graph.push_node(arg);
+        let x = graph.push_node(arg.clone());
 
         let negated = TypedNode {
             ty: Type::U32,
@@ -303,10 +392,10 @@ mod tests {
                 arg: x,
             },
         };
-        let y = graph.push_node(negated);
+        let y = graph.push_node(negated.clone());
 
         let iter = graph.iter();
-        graph.push_node(arg);
+        graph.push_node(arg.clone());
 
         assert_eq!(iter.collect::<Vec<_>>(), [(x, arg), (y, negated)]);
         assert_eq!(graph.iter().count(), 3);
@@ -414,7 +503,7 @@ mod tests {
         };
         let root = graph.push_node(TypedNode {
             ty: Type::U32,
-            node: select,
+            node: select.clone(),
         });
 
         let mut operands = Vec::new();

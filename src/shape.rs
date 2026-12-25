@@ -1,5 +1,5 @@
 use crate::{
-    expr::{Expr, IntoExpr},
+    expr::Expr,
     ir::{Graph, NodeId},
     types::GpuType,
 };
@@ -47,7 +47,7 @@ impl<T: GpuType> IntoShape for Expr<'_, T> {
     type Shape = T;
 
     fn into_ids(self, graph: &Graph) -> NodeId {
-        self.into_expr(graph).id()
+        self.__operand(graph)
     }
 }
 

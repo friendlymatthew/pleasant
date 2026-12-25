@@ -1,5 +1,8 @@
 #![allow(clippy::nursery)]
 
+#[cfg(test)]
+extern crate self as pleasant;
+
 mod buffer;
 mod buffer_expr;
 mod compiled;
@@ -31,3 +34,58 @@ pub use graph::ComputeGraph;
 pub use monoid::Monoid;
 pub use stream::{Compile, Stream};
 pub use types::StorageType;
+
+/// derive gpu storage and symbolic field access for a nonempty named struct
+///
+/// use `#[repr(C)]` with `f32`, `u32` or `i32` fields and derive `Copy`
+/// the generated `expr` constructor accepts fields in declaration order
+/// at least one argument must be symbolic to identify the expression graph
+/// for constant values use ordinary struct literals
+///
+/// ```
+/// use pleasant::{Buffer, Gpu, GpuStruct};
+///
+/// #[derive(Clone, Copy, GpuStruct)]
+/// #[repr(C)]
+/// struct Point { x: f32, y: f32 }
+///
+/// # fn main() -> anyhow::Result<()> {
+/// let gpu = Gpu::new()?;
+/// let points = Buffer::from_slice(&gpu, &[Point { x: 1.0, y: 2.0 }])?;
+///
+/// let graph = points.iter()
+///     .map(|p| Point::expr(p.x + 1.0, p.y + 2.0))
+///     .map(|p| p.x * p.x + p.y * p.y)
+///     .compile()?;
+///
+/// assert_eq!(graph.run()?.to_vec()?, [20.0]);
+///
+/// # Ok(())
+/// # }
+/// ```
+///
+/// ```compile_fail
+/// #[derive(Clone, Copy, pleasant::GpuStruct)]
+/// struct MissingLayout { x: f32 }
+/// ```
+///
+/// ```compile_fail
+/// #[derive(Clone, Copy, pleasant::GpuStruct)]
+/// #[repr(C)]
+/// struct Unsupported { x: u8, y: u32 }
+/// ```
+///
+/// ```compile_fail
+/// #[derive(Clone, Copy, pleasant::GpuStruct)]
+/// #[repr(C, align(16))]
+/// struct Padded { x: u32 }
+/// ```
+pub use pleasant_derive::GpuStruct;
+
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::expr::IntoExpr;
+    pub use crate::ir::{Graph, Lit, NodeId};
+    pub use crate::types::{GpuType, Struct, StructField, Type};
+    pub use bytemuck::{Pod, Zeroable};
+}

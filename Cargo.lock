@@ -680,8 +680,17 @@ dependencies = [
  "bytemuck",
  "insta",
  "naga",
+ "pleasant-derive",
  "pollster",
  "wgpu",
+]
+
+[[package]]
+name = "pleasant-derive"
+version = "0.1.0"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

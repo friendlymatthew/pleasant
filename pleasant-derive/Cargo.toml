@@ -1,0 +1,13 @@
+[package]
+name = "pleasant-derive"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Derive GPU structs for Pleasant"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+quote = "1"
+syn = "2"

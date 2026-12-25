@@ -20,7 +20,13 @@ pub(super) fn declare_input(source: &mut String, index: usize, first: &str, ty: 
 
 pub(super) fn bindings(layout: &KernelLayout, first: &str, outputs: &[&str]) -> String {
     assert_eq!(layout.outputs.len(), outputs.len());
-    let mut source = String::new();
+    let mut source = super::emit::declarations(
+        layout
+            .inputs
+            .iter()
+            .map(|input| input.ty())
+            .chain(layout.outputs.iter().copied()),
+    );
 
     for (index, input) in layout.inputs.iter().enumerate() {
         declare_input(&mut source, index, first, input.ty());

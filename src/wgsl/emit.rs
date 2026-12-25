@@ -8,17 +8,60 @@ use crate::{
     types::Type,
 };
 
-pub(super) fn emit_type(ty: Type) -> &'static str {
+pub(super) fn emit_type(ty: Type) -> String {
     match ty {
+        Type::Struct(fields) => {
+            return format!(
+                "Record_{}",
+                fields
+                    .iter()
+                    .copied()
+                    .map(emit_type)
+                    .collect::<Vec<_>>()
+                    .join("_")
+            );
+        }
         Type::Bool => "bool",
         Type::U8 | Type::U16 | Type::U32 => "u32",
         Type::I32 => "i32",
         Type::F32 => "f32",
     }
+    .into()
+}
+
+// use structural names so unrelated rust modules and wgsl keywords cannot collide
+pub(super) fn declarations(types: impl IntoIterator<Item = Type>) -> String {
+    let mut source = String::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for ty in types {
+        if let Type::Struct(fields) = ty
+            && seen.insert(ty)
+        {
+            writeln!(source, "struct {} {{", emit_type(ty)).unwrap();
+
+            for (i, &field) in fields.iter().enumerate() {
+                writeln!(source, "    f{i}: {},", emit_type(field)).unwrap();
+            }
+
+            source.push_str("}\n\n");
+        }
+    }
+
+    source
+}
+
+fn constructor(ty: Type, fields: impl Iterator<Item = String>) -> String {
+    format!(
+        "{}({})",
+        emit_type(ty),
+        fields.collect::<Vec<_>>().join(", ")
+    )
 }
 
 pub(super) fn emit_literal(literal: Lit) -> String {
     match literal {
+        Lit::Struct(ty, fields) => constructor(ty, fields.into_iter().map(emit_literal)),
         Lit::Bool(value) => value.to_string(),
         Lit::U32(value) => format!("{value}u"),
         // the positive magnitude of i32::MIN cannot be an i32 literal
@@ -102,6 +145,8 @@ fn emit_node(graph: &Graph, TypedNode { ty, node }: TypedNode) -> Option<String>
 
     match node {
         Node::Arg(_) | Node::Index | Node::Lit(_) => None,
+        Node::Field(base, index) => Some(format!("{}.f{index}", operand(base))),
+        Node::Construct(fields) => Some(constructor(ty, fields.into_iter().map(operand))),
         Node::Load { .. } => unreachable!("loads require a guarded statement"),
         Node::Cast { arg } => Some(emit_integer_cast(operand(arg), graph.get_node(arg).ty, ty)),
         Node::Unary { op, arg } => {

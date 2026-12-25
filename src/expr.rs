@@ -1,4 +1,4 @@
-use std::marker::PhantomData;
+use std::ops::Deref;
 
 use crate::{
     ir::{BinOp, Graph, Lit, Node, NodeId, TypedNode, UnOp},
@@ -100,7 +100,15 @@ use crate::{
 pub struct Expr<'a, T: GpuType> {
     graph: &'a Graph,
     id: NodeId,
-    marker: PhantomData<T>,
+    fields: T::Fields<'a>,
+}
+
+impl<'a, T: crate::types::Struct> Deref for Expr<'a, T> {
+    type Target = T::Fields<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.fields
+    }
 }
 
 impl<'a, T: GpuType> Expr<'a, T> {
@@ -114,14 +122,34 @@ impl<'a, T: GpuType> Expr<'a, T> {
         self.id
     }
 
-    /// wrap an existing node without adding another computation to the graph
+    /// wrap an existing node and expose its symbolic fields
     pub(crate) fn from_id(graph: &'a Graph, id: NodeId) -> Self {
         debug_assert_eq!(graph.get_node(id).ty, T::TYPE);
+
         Self {
             graph,
             id,
-            marker: PhantomData,
+            fields: T::fields(graph, id),
         }
+    }
+
+    #[doc(hidden)]
+    pub fn __field(graph: &'a Graph, base: NodeId, index: usize) -> Self {
+        Self::from_id(graph, graph.field(base, index))
+    }
+
+    #[doc(hidden)]
+    pub fn __construct(graph: &'a Graph, fields: Vec<NodeId>) -> Self {
+        Self::new(graph, Node::Construct(fields))
+    }
+
+    #[doc(hidden)]
+    pub fn __operand(self, graph: &Graph) -> NodeId {
+        assert!(
+            std::ptr::eq(self.graph, graph),
+            "cannot combine expressions from different graphs"
+        );
+        self.id
     }
 
     fn binary<R: GpuType, U: GpuType>(self, op: BinOp, rhs: impl IntoExpr<'a, R>) -> Expr<'a, U> {
@@ -142,11 +170,19 @@ impl<'a, T: GpuType> Expr<'a, T> {
     }
 
     pub fn eq(self, rhs: impl IntoExpr<'a, T>) -> Expr<'a, bool> {
-        self.binary(BinOp::Eq, rhs)
+        Expr::from_id(
+            self.graph,
+            self.graph
+                .compare(T::TYPE, BinOp::Eq, self.id, rhs.into_expr(self.graph).id),
+        )
     }
 
     pub fn ne(self, rhs: impl IntoExpr<'a, T>) -> Expr<'a, bool> {
-        self.binary(BinOp::Ne, rhs)
+        Expr::from_id(
+            self.graph,
+            self.graph
+                .compare(T::TYPE, BinOp::Ne, self.id, rhs.into_expr(self.graph).id),
+        )
     }
 }
 
@@ -242,11 +278,7 @@ impl<'a> Expr<'a, bool> {
 
         Expr::new(
             self.graph,
-            Node::Select {
-                cond: self.id,
-                accept: accept.id,
-                reject: reject.id,
-            },
+            self.graph.select(T::TYPE, self.id, accept.id, reject.id),
         )
     }
 }
@@ -288,15 +320,21 @@ impl<'a, T: Numeric> Expr<'a, T> {
 
 /// converts a literal or an existing expression into an operand in this graph
 pub trait IntoExpr<'a, T: GpuType> {
+    #[doc(hidden)]
+    fn __graph(&self) -> Option<&'a Graph> {
+        None
+    }
+
     fn into_expr(self, graph: &'a Graph) -> Expr<'a, T>;
 }
 
 impl<'a, T: GpuType> IntoExpr<'a, T> for Expr<'a, T> {
+    fn __graph(&self) -> Option<&'a Graph> {
+        Some(self.graph)
+    }
+
     fn into_expr(self, graph: &'a Graph) -> Expr<'a, T> {
-        assert!(
-            std::ptr::eq(self.graph, graph),
-            "cannot combine expressions from different graphs"
-        );
+        self.__operand(graph);
         self
     }
 }

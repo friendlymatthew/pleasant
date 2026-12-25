@@ -1,4 +1,4 @@
-use crate::ir::Lit;
+use crate::ir::{Graph, Lit, NodeId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Type {
@@ -8,6 +8,7 @@ pub enum Type {
     U32,
     I32,
     F32,
+    Struct(&'static [Type]),
 }
 
 impl Type {
@@ -20,12 +21,6 @@ impl Type {
     }
 }
 
-impl GpuType for u8 {
-    const TYPE: Type = Type::U8;
-}
-impl GpuType for u16 {
-    const TYPE: Type = Type::U16;
-}
 impl Integer for u8 {}
 impl Integer for u16 {}
 impl Numeric for u8 {}
@@ -35,23 +30,38 @@ impl StorageType for u16 {}
 
 pub trait GpuType: Copy + 'static {
     const TYPE: Type;
+    type Fields<'a>: Copy;
+
+    fn fields(graph: &Graph, id: NodeId) -> Self::Fields<'_>;
 }
 
-impl GpuType for u32 {
-    const TYPE: Type = Type::U32;
+pub trait Struct: GpuType {}
+
+macro_rules! scalars {
+    ($($ty:ty => $kind:ident),+) => {$(
+        impl GpuType for $ty {
+            const TYPE: Type = Type::$kind;
+            type Fields<'a> = ();
+
+            fn fields(_: &Graph, _: NodeId) {}
+        }
+    )+};
 }
 
-impl GpuType for bool {
-    const TYPE: Type = Type::Bool;
+scalars!(u8 => U8, u16 => U16, u32 => U32, i32 => I32, f32 => F32, bool => Bool);
+
+// only these scalar types have matching four-byte host and shader layouts
+mod sealed {
+    pub trait Word {}
+
+    impl Word for u32 {}
+    impl Word for i32 {}
+    impl Word for f32 {}
 }
 
-impl GpuType for i32 {
-    const TYPE: Type = Type::I32;
-}
+pub trait StructField: StorageType + sealed::Word {}
 
-impl GpuType for f32 {
-    const TYPE: Type = Type::F32;
-}
+impl<T: StorageType + sealed::Word> StructField for T {}
 
 pub trait Numeric: GpuType {}
 

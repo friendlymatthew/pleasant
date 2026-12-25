@@ -270,3 +270,23 @@ fn string_state_scan_preserves_order_across_blocks() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn with_stream_materializes_structs_once_and_fuses_lookup_into_reduction() -> Result<()> {
+    let gpu = Gpu::new()?;
+    let input = Buffer::from_slice(&gpu, &[2.0f32, 3.0])?;
+    let indices = Buffer::from_slice(&gpu, &[1u32, 0, 1, 9])?;
+
+    let points = input.iter().map(|x| Point::expr(x, x * x));
+    let graph = indices
+        .iter()
+        .with_stream(&points)
+        .map(|(i, table)| table.get(i).unwrap_or(ZERO))
+        .reduce(PointSum)
+        .compile()?;
+
+    assert_eq!(graph.dispatch_count(), 2);
+    assert_eq!(graph.run()?.to_vec()?, [Point { x: 8.0, y: 22.0 }]);
+
+    Ok(())
+}

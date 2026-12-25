@@ -94,6 +94,7 @@ impl ComputeGraphBuilder {
         &mut self,
         inputs: &[Input<'_>],
         expression: &Expression<T>,
+        lookup_id: Option<ProducerId>,
         destination: Option<&Buffer<T>>,
     ) -> Result<Buffer<T>> {
         // check the final destination against inputs of every upstream stage
@@ -107,6 +108,18 @@ impl ComputeGraphBuilder {
                 .resolve_producer(producer, destination.map(|buffer| &buffer.allocation))?
                 .typed();
         }
+
+        // a mapped lookup may also be requested as a terminal output in either order
+        if let Some(id) = lookup_id
+            && destination.is_none()
+        {
+            return self
+                .cached(id, |builder| {
+                    Ok(builder.record(inputs, expression, None)?.allocation)
+                })?
+                .typed();
+        }
+
         self.record(inputs, expression, destination)
     }
 
@@ -126,11 +139,21 @@ impl ComputeGraphBuilder {
         if destination.is_some() {
             return producer.prepare(self, destination);
         }
-        let id = producer.id();
+
+        self.cached(producer.id(), |builder| producer.prepare(builder, None))
+    }
+
+    fn cached(
+        &mut self,
+        id: ProducerId,
+        prepare: impl FnOnce(&mut Self) -> Result<Allocation>,
+    ) -> Result<Allocation> {
         if let Some(output) = self.cache.get(&id) {
             return Ok(output.clone());
         }
-        let output = producer.prepare(self, None)?;
+
+        let output = prepare(self)?;
+
         self.cache.insert(id, output.clone());
         Ok(output)
     }

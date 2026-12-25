@@ -15,7 +15,7 @@ use std::{
 pub(crate) struct ProducerId(u64);
 
 impl ProducerId {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let key = NEXT
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -54,11 +54,12 @@ pub(crate) enum Source<'a> {
 
 impl<'a> Source<'a> {
     pub(crate) fn deferred<T: StorageType>(
+        id: ProducerId,
         inputs: Rc<[Input<'a>]>,
         operation: impl Operation<T> + 'a,
     ) -> Self {
         Self::Deferred(Producer {
-            id: ProducerId::new(),
+            id,
             prepare: Rc::new(move |builder, destination| {
                 let output = destination.map(Allocation::typed::<T>).transpose()?;
                 Ok(builder

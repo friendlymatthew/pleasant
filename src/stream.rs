@@ -3,10 +3,11 @@ use crate::{
     graph::{ComputeGraphBuilder, Operation},
     input::Input,
     shape::{IntoShape, Shape},
+    source::{ProducerId, Source},
     types::Integer,
 };
 use anyhow::{Result, ensure};
-use std::rc::Rc;
+use std::{cell::OnceCell, rc::Rc};
 
 /// a lazy computation over one or more input buffers
 ///
@@ -43,9 +44,19 @@ pub struct Stream<'a, O: Shape> {
     gpu: &'a Gpu,
     inputs: Rc<[Input<'a>]>,
     expression: Expression<O>,
+    lookup_id: OnceCell<ProducerId>,
 }
 
 impl<'a, O: Shape> Stream<'a, O> {
+    fn new(gpu: &'a Gpu, inputs: Rc<[Input<'a>]>, expression: Expression<O>) -> Self {
+        Self {
+            gpu,
+            inputs,
+            expression,
+            lookup_id: OnceCell::new(),
+        }
+    }
+
     /// pair each value with its zero-based position without an extra dispatch
     ///
     /// ```
@@ -63,11 +74,7 @@ impl<'a, O: Shape> Stream<'a, O> {
     where
         O::Ids: Clone,
     {
-        Stream {
-            gpu: self.gpu,
-            inputs: self.inputs.clone(),
-            expression: self.expression.enumerate(),
-        }
+        Stream::new(self.gpu, self.inputs.clone(), self.expression.enumerate())
     }
 
     /// pair two equal-length streams, fusing their pending expressions into the next kernel
@@ -104,11 +111,11 @@ impl<'a, O: Shape> Stream<'a, O> {
             .cloned()
             .map(|input| input.intern(&mut inputs))
             .collect::<Vec<_>>();
-        Stream {
-            gpu: self.gpu,
-            inputs: inputs.into(),
-            expression: self.expression.join(&right.expression, &slots),
-        }
+        Stream::new(
+            self.gpu,
+            inputs.into(),
+            self.expression.join(&right.expression, &slots),
+        )
     }
 
     /// make a nonempty buffer available for indexed reads alongside each value
@@ -149,13 +156,53 @@ impl<'a, O: Shape> Stream<'a, O> {
         'a: 'b,
         O::Ids: Clone,
     {
+        self.with_lookup(Source::Buffer(&buffer.allocation))
+    }
+
+    /// make a nonempty stream available for indexed reads, independent of its length
+    ///
+    /// buffers and deferred operations reuse their existing storage
+    /// pending maps fuse into one materialization shared by all lookups of this stream
+    /// each compiled graph owns its intermediate buffers and refreshes them on every run
+    ///
+    /// ```
+    /// # fn main() -> anyhow::Result<()> {
+    /// use pleasant::{Buffer, Gpu};
+    ///
+    /// let gpu = Gpu::new()?;
+    /// let values = Buffer::from_slice(&gpu, &[2u32, 3, 4])?;
+    /// let indices = Buffer::from_slice(&gpu, &[2u32, 0, 5, 2])?;
+    ///
+    /// let squares = values.iter().map(|x| x * x);
+    /// let graph = indices.iter()
+    ///     .with_stream(&squares)
+    ///     .map(|(i, table)| table.get(i).unwrap_or(99))
+    ///     .compile()?;
+    ///
+    /// assert_eq!(graph.run()?.to_vec()?, [16, 4, 99, 16]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_stream<'b, T: StorageType>(
+        &self,
+        values: &Stream<'b, T>,
+    ) -> Stream<'b, (O, Buffer<T>)>
+    where
+        'a: 'b,
+        O::Ids: Clone,
+    {
+        self.with_lookup(values.lookup_source())
+    }
+
+    fn with_lookup<'b, T: StorageType>(&self, source: Source<'b>) -> Stream<'b, (O, Buffer<T>)>
+    where
+        'a: 'b,
+        O::Ids: Clone,
+    {
         let mut inputs = self.inputs.to_vec();
-        let slot = Input::lookup(buffer).intern(&mut inputs);
-        Stream {
-            gpu: self.gpu,
-            inputs: inputs.into(),
-            expression: self.expression.with_buffer(slot),
-        }
+        let slot = Input::lookup::<T>(source).intern(&mut inputs);
+
+        Stream::new(self.gpu, inputs.into(), self.expression.with_buffer(slot))
     }
 
     /// transform each element, keeping intermediate tuples and arrays in the shader
@@ -176,11 +223,7 @@ impl<'a, O: Shape> Stream<'a, O> {
         &'e self,
         f: impl FnOnce(O::View<'e>) -> R,
     ) -> Stream<'a, R::Shape> {
-        Stream {
-            gpu: self.gpu,
-            inputs: self.inputs.clone(),
-            expression: self.expression.map(f),
-        }
+        Stream::new(self.gpu, self.inputs.clone(), self.expression.map(f))
     }
 }
 
@@ -216,11 +259,25 @@ impl<'a, T: StorageType + Integer> Stream<'a, T> {
 
 impl<'a, O: StorageType> Stream<'a, O> {
     pub(crate) fn from_buffer(buffer: &'a Buffer<O>) -> Self {
-        Self {
-            gpu: &buffer.allocation.gpu,
-            inputs: Rc::new([Input::element(buffer)]),
-            expression: Expression::new(),
+        Stream::new(
+            &buffer.allocation.gpu,
+            Rc::new([Input::element(buffer)]),
+            Expression::new(),
+        )
+    }
+
+    fn lookup_source(&self) -> Source<'a> {
+        // keep extra inputs for validation even if a map returns its first argument
+        if self.expression.is_identity()
+            && let [input] = &*self.inputs
+        {
+            return input.source().clone();
         }
+
+        // only the identity lives on the stream, the allocation belongs to the builder
+        let id = *self.lookup_id.get_or_init(ProducerId::new);
+
+        Source::deferred(id, self.inputs.clone(), self.expression.clone())
     }
 
     /// prepare this output in a fresh graph or use [`Compile`] to share work across outputs
@@ -292,7 +349,13 @@ impl<'a, O: StorageType> Stream<'a, O> {
             self.gpu.device() == builder.gpu().device(),
             "all streams must belong to the same GPU device"
         );
-        builder.output(&self.inputs, &self.expression, output)
+
+        builder.output(
+            &self.inputs,
+            &self.expression,
+            self.lookup_id.get().copied(),
+            output,
+        )
     }
 
     #[cfg(test)]
@@ -352,11 +415,11 @@ impl_compile!(
 
 impl<'a, O: StorageType> Stream<'a, O> {
     fn defer<T: StorageType>(&self, operation: impl Operation<T> + 'a) -> Stream<'a, T> {
-        Stream {
-            gpu: self.gpu,
-            inputs: Rc::new([Input::deferred(self.inputs.clone(), operation)]),
-            expression: Expression::new(),
-        }
+        Stream::new(
+            self.gpu,
+            Rc::new([Input::deferred(self.inputs.clone(), operation)]),
+            Expression::new(),
+        )
     }
 
     /// return the nearest matching index strictly before each position, or `u32::MAX`
@@ -601,6 +664,166 @@ mod tests {
             .map(|((i, a), b)| i + a.get(i).unwrap_or(10u32) + b.get(i).unwrap_or(20u32));
         assert_eq!(values.inputs.len(), 2);
         assert_eq!(values.run()?.to_vec()?, [1, 2, 33]);
+        Ok(())
+    }
+
+    #[test]
+    fn with_stream_reuses_buffer_bindings_without_copying() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let values = Buffer::from_slice(&gpu, &[3u8, 7, 9])?;
+        let indices = Buffer::from_slice(&gpu, &[2u32, 0, 3, u32::MAX])?;
+
+        let reads = indices
+            .iter()
+            .with_stream(&values.iter())
+            .with_buffer(&values)
+            .map(|((i, a), b)| a.get(i).unwrap_or(1) + b.get(i).unwrap_or(2));
+
+        assert_eq!(reads.inputs.len(), 2);
+
+        let graph = reads.compile()?;
+
+        assert_eq!(graph.dispatch_count(), 1);
+        assert_eq!(graph.run()?.to_vec()?, [18, 6, 3, 3]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn with_stream_shares_one_materialization_across_lookups_branches_and_outputs() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
+        let indices = Buffer::from_slice(&gpu, &[2u32, 0, 4, 2])?;
+
+        let values = input.iter().map(|x| x + 1).map(|x| x * x);
+        let neighbors = indices
+            .iter()
+            .with_stream(&values)
+            .with_stream(&values)
+            .map(|((i, a), b)| a.get(i).unwrap_or(0) + b.get(i + 1).unwrap_or(0));
+
+        assert_eq!(neighbors.inputs.len(), 2);
+
+        let reads = indices
+            .iter()
+            .with_stream(&values)
+            .map(|(i, table)| table.get(i).unwrap_or(table.len()));
+
+        let outputs = (neighbors, values, reads);
+        let first = outputs.compile()?;
+        let second = outputs.compile()?;
+
+        // one materialization and two consumers, independent of output order
+        assert_eq!(first.dispatch_count(), 3);
+        assert_eq!(second.dispatch_count(), 3);
+
+        let (pairs, squares, selected) = first.run()?;
+
+        assert_eq!(pairs.to_vec()?, [16, 13, 0, 16]);
+        assert_eq!(squares.to_vec()?, [4, 9, 16]);
+        assert_eq!(selected.to_vec()?, [16, 4, 3, 16]);
+
+        input.copy_from_slice(&[2, 3, 4])?;
+        let (_, other, _) = second.run()?;
+
+        assert_eq!(other.to_vec()?, [9, 16, 25]);
+        assert_eq!(squares.to_vec()?, [4, 9, 16]);
+
+        first.run()?;
+
+        assert_eq!(pairs.to_vec()?, [25, 25, 0, 25]);
+        assert_eq!(selected.to_vec()?, [25, 9, 3, 25]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn with_stream_reuses_deferred_outputs_and_distinguishes_mapped_branches() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = Buffer::from_slice(&gpu, &[2u32, 3, 4])?;
+        let indices = Buffer::from_slice(&gpu, &[1u32, 2])?;
+
+        let sums = input.iter().inclusive_prefix_scan(monoid::SumU32);
+        let total = sums.reduce(monoid::SumU32);
+        let left = sums.map(|x| x + 1);
+        let right = sums.map(|x| x * 2);
+
+        let reads = indices
+            .iter()
+            .with_stream(&sums)
+            .with_stream(&total)
+            .with_stream(&left)
+            .with_stream(&right)
+            .map(|((((i, a), b), c), d)| {
+                a.get(i).unwrap_or(0)
+                    + b.get(0).unwrap_or(0)
+                    + c.get(i).unwrap_or(0)
+                    + d.get(i).unwrap_or(0)
+            });
+
+        let graph = (left, sums, total, reads).compile()?;
+
+        // one scan, one reduction, two different maps and one consumer
+        assert_eq!(graph.dispatch_count(), 5);
+
+        let (_, _, _, output) = graph.run()?;
+
+        assert_eq!(output.to_vec()?, [37, 53]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn with_stream_checks_upstream_lengths_devices_and_destination_aliases() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let other = Gpu::new()?;
+        let input = Buffer::from_slice(&gpu, &[3u32, 4])?;
+        let foreign = Buffer::from_slice(&other, &[1u32])?;
+        let indices = Buffer::from_slice(&gpu, &[0u32, 1])?;
+        let empty = Buffer::<u32>::zeros(&gpu, 0)?;
+
+        let read = |table: &Stream<'_, u32>| {
+            indices
+                .iter()
+                .with_stream(table)
+                .map(|(i, values)| values.get(i).unwrap_or(0))
+                .compile()
+        };
+
+        let invalid = input.iter().zip(&empty.iter()).map(|(x, _)| x);
+
+        assert!(
+            read(&invalid)
+                .unwrap_err()
+                .to_string()
+                .contains("equal lengths")
+        );
+        assert!(
+            read(&empty.iter().map(|x| x + 1))
+                .unwrap_err()
+                .to_string()
+                .contains("nonempty")
+        );
+        assert!(
+            read(&foreign.iter().map(|x| x + 1))
+                .unwrap_err()
+                .to_string()
+                .contains("device")
+        );
+
+        let lookup = indices
+            .iter()
+            .with_stream(&input.iter().map(|x| x + 1))
+            .map(|(i, values)| values.get(i).unwrap_or(0));
+
+        assert!(
+            lookup
+                .compile_into(&input)
+                .unwrap_err()
+                .to_string()
+                .contains("distinct input")
+        );
+
         Ok(())
     }
 

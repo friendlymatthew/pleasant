@@ -1,5 +1,9 @@
 use crate::{
-    Buffer, Gpu, StorageType, buffer::Allocation, graph::Operation, source::Source, types::Type,
+    Buffer, Gpu, StorageType,
+    buffer::Allocation,
+    graph::Operation,
+    source::{ProducerId, Source},
+    types::Type,
 };
 use anyhow::{Result, ensure};
 use std::rc::Rc;
@@ -46,7 +50,7 @@ impl<'a> Input<'a> {
         operation: impl Operation<T> + 'a,
     ) -> Self {
         Self {
-            source: Source::deferred(inputs, operation),
+            source: Source::deferred(ProducerId::new(), inputs, operation),
             binding: InputBinding::Element(T::TYPE),
         }
     }
@@ -59,9 +63,9 @@ impl<'a> Input<'a> {
         self.binding
     }
 
-    pub(crate) fn lookup<T: StorageType>(buffer: &'a Buffer<T>) -> Self {
+    pub(crate) fn lookup<T: StorageType>(source: Source<'a>) -> Self {
         Self {
-            source: Source::Buffer(&buffer.allocation),
+            source,
             binding: InputBinding::Buffer(T::TYPE),
         }
     }

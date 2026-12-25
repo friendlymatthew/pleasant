@@ -1,30 +1,61 @@
 use super::emit_type;
-use crate::types::Type;
+use crate::{layout::KernelLayout, types::Type};
 use std::fmt::Write;
 
-pub(super) fn packed(types: &[Type]) -> bool {
-    types.iter().any(|ty| ty.packed_bits().is_some())
+pub(super) fn input_name(first: &str, index: usize) -> String {
+    if index == 0 {
+        first.into()
+    } else {
+        format!("input{index}")
+    }
 }
 
-pub(super) fn lengths(types: &[Type], outputs: usize) -> String {
-    if !packed(types) {
-        return String::new();
+pub(super) fn declare_input(source: &mut String, index: usize, first: &str, ty: Type) {
+    let name = input_name(first, index);
+    let ty = emit_type(ty);
+
+    writeln!(source, "@group(0) @binding({index})").unwrap();
+    writeln!(source, "var<storage, read> {name}: array<{ty}>;\n").unwrap();
+}
+
+pub(super) fn bindings(layout: &KernelLayout, first: &str, outputs: &[&str]) -> String {
+    assert_eq!(layout.outputs.len(), outputs.len());
+    let mut source = String::new();
+
+    for (index, input) in layout.inputs.iter().enumerate() {
+        declare_input(&mut source, index, first, input.ty());
     }
-    let mut source = String::from("struct Lengths { count: u32,\n");
-    for i in 0..types.len() {
-        writeln!(source, "    len{i}: u32,").unwrap();
+
+    if let Some(binding) = layout.lengths_binding() {
+        source.push_str("struct Lengths { count: u32,\n");
+
+        for i in 0..layout.inputs.len() {
+            writeln!(source, "    len{i}: u32,").unwrap();
+        }
+
+        writeln!(
+            source,
+            "}}\n@group(0) @binding({binding})\nvar<uniform> lengths: Lengths;\n"
+        )
+        .unwrap();
     }
-    let binding = types.len() + outputs;
-    writeln!(
-        source,
-        "}}\n@group(0) @binding({binding})\nvar<uniform> lengths: Lengths;\n"
-    )
-    .unwrap();
+
+    for (index, name) in outputs.iter().enumerate() {
+        if index > 0 {
+            source.push_str("\n\n");
+        }
+
+        let binding = layout.inputs.len() + index;
+        let ty = emit_type(layout.outputs[index]);
+        writeln!(source, "@group(0) @binding({binding})").unwrap();
+        write!(source, "var<storage, read_write> {name}: array<{ty}>;").unwrap();
+    }
+
     source
 }
 
-pub(super) fn count(types: &[Type], name: &str) -> String {
-    if packed(types) {
+pub(super) fn count(layout: &KernelLayout, name: &str) -> String {
+    if layout.lengths_binding().is_some() {
         "lengths.count".into()
     } else {
         format!("arrayLength(&{name})")
@@ -38,13 +69,6 @@ pub(super) fn load(ty: Type, name: &str, index: &str) -> String {
     let lanes = 32 / bits;
     let word = format!("{name}[{index} / {lanes}u]");
     format!("extractBits({word}, ({index} % {lanes}u) * {bits}u, {bits}u)")
-}
-
-pub(super) fn output(ty: Type, name: &str, binding: usize) -> String {
-    format!(
-        "@group(0) @binding({binding})\nvar<storage, read_write> {name}: array<{}>;",
-        emit_type(ty)
-    )
 }
 
 pub(super) fn lanes(ty: Type) -> u32 {

@@ -2,7 +2,9 @@ use super::storage;
 use std::{collections::BTreeMap, fmt::Write};
 
 use crate::{
+    input::InputBinding,
     ir::{BinOp, Graph, Lit, Node, NodeId, UnOp},
+    layout::KernelLayout,
     types::Type,
 };
 
@@ -34,7 +36,7 @@ pub(super) fn emit_literal(literal: Lit) -> String {
 
 fn emit_operand(graph: &Graph, id: NodeId) -> String {
     match graph.get_node(id).node {
-        Node::Arg(index) | Node::BufferLength { binding: index, .. } => format!("arg{index}"),
+        Node::Arg(index) => format!("arg{index}"),
         Node::Index => "index".into(),
         Node::Lit(literal) => emit_literal(literal),
         _ => format!("v{}", id.index()),
@@ -84,7 +86,7 @@ fn emit_node(graph: &Graph, node: Node) -> Option<String> {
     let operand = |id| emit_operand(graph, id);
 
     match node {
-        Node::Arg(_) | Node::BufferLength { .. } | Node::Index | Node::Lit(_) => None,
+        Node::Arg(_) | Node::Index | Node::Lit(_) => None,
         Node::Load { .. } => unreachable!("loads require a guarded statement"),
         Node::Unary { op, arg } => {
             let value = emit_unary(op, &operand(arg));
@@ -155,11 +157,11 @@ fn emit_body(graph: &Graph, root: NodeId) -> (String, bool) {
             fallback,
         } = node.node
         {
-            let Node::BufferLength { binding, .. } = graph.get_node(length).node else {
+            let Node::Arg(binding) = graph.get_node(length).node else {
                 unreachable!("a load must reference a buffer length")
             };
             let dst = id.index();
-            let input = input_name(binding as usize);
+            let input = storage::input_name("input", binding as usize);
             let index = emit_operand(graph, index);
             let fallback = emit_operand(graph, fallback);
 
@@ -188,7 +190,7 @@ fn collect_arguments(graph: &Graph) -> BTreeMap<u32, Type> {
     let mut arguments = BTreeMap::new();
 
     for (_, node) in graph.iter() {
-        if let Node::Arg(index) | Node::BufferLength { binding: index, .. } = node.node
+        if let Node::Arg(index) = node.node
             && let Some(previous) = arguments.insert(index, node.ty)
         {
             assert_eq!(previous, node.ty, "conflicting types for arg{index}");
@@ -199,99 +201,84 @@ fn collect_arguments(graph: &Graph) -> BTreeMap<u32, Type> {
 }
 
 pub(crate) struct Transform {
-    pub(crate) source: String,
+    pub(super) inputs: &'static [InputBinding],
+    pub(super) source: String,
     uses_index: bool,
-    buffers: BTreeMap<u32, Type>,
 }
 
-pub(crate) fn emit_transform(graph: &Graph, root: NodeId) -> Transform {
-    let (source, uses_index) = build_function(graph, root, "transform");
-
-    let buffers = graph
+pub(crate) fn emit_transform(
+    graph: &Graph,
+    root: NodeId,
+    inputs: &'static [InputBinding],
+) -> Transform {
+    let arguments = inputs
         .iter()
-        .filter_map(|(_, node)| match node.node {
-            Node::BufferLength { binding, element } => Some((binding, element)),
-            _ => None,
-        })
-        .collect();
+        .enumerate()
+        .map(|(index, input)| (index as u32, input.argument_type()));
+
+    let (source, uses_index) = build_function(graph, root, "transform", arguments);
 
     Transform {
+        inputs,
         source,
         uses_index,
-        buffers,
     }
-}
-
-fn input_name(index: usize) -> String {
-    if index == 0 {
-        "input".into()
-    } else {
-        format!("input{index}")
-    }
-}
-
-pub(super) fn emit_inputs(types: &[Type]) -> String {
-    let mut source = String::new();
-
-    for (index, &ty) in types.iter().enumerate() {
-        writeln!(source, "@group(0) @binding({index})").unwrap();
-        writeln!(
-            source,
-            "var<storage, read> {}: array<{}>;\n",
-            input_name(index),
-            emit_type(ty)
-        )
-        .unwrap();
-    }
-
-    source
 }
 
 impl Transform {
     pub(crate) fn standalone(self) -> String {
-        if self.buffers.is_empty() {
-            return self.source;
+        let mut source = String::new();
+
+        for (index, &input) in self.inputs.iter().enumerate() {
+            if let InputBinding::Buffer(ty) = input {
+                storage::declare_input(&mut source, index, "input", ty);
+            }
         }
 
-        let mut source = String::new();
-        for (binding, ty) in self.buffers {
-            writeln!(source, "@group(0) @binding({binding})").unwrap();
-            writeln!(
-                source,
-                "var<storage, read> input{binding}: array<{}>;\n",
-                emit_type(ty)
-            )
-            .unwrap();
-        }
         source.push_str(&self.source);
         source
     }
 
-    pub(super) fn call(&self, types: &[Type]) -> String {
-        self.map_call(types, None).1
+    pub(super) fn load(transform: Option<Self>, layout: &KernelLayout) -> (String, String) {
+        match transform {
+            Some(function) => (
+                format!("{}\n", function.source),
+                function.map_call(layout, None).1,
+            ),
+            None => (
+                String::new(),
+                storage::load(layout.inputs[0].ty(), "input", "i"),
+            ),
+        }
     }
 
-    // Only element inputs with the output's packing share its word index.
-    pub(super) fn map_call(&self, types: &[Type], word_bits: Option<u32>) -> (String, String) {
+    // only element inputs with the output's packing share its word index
+    pub(super) fn map_call(
+        &self,
+        layout: &KernelLayout,
+        word_bits: Option<u32>,
+    ) -> (String, String) {
         let mut loads = String::new();
-        let mut args = (0..types.len())
-            .map(|index| {
-                let name = input_name(index);
-                if self.buffers.contains_key(&(index as u32)) {
-                    if storage::packed(types) {
-                        return format!("lengths.len{index}");
-                    }
-                    format!("arrayLength(&{name})")
-                } else if let Some(bits) = word_bits
-                    && types[index].packed_bits() == Some(bits)
+        let mut args = Vec::new();
+        let has_lengths = layout.lengths_binding().is_some();
+
+        for (index, &input) in self.inputs.iter().enumerate() {
+            let name = storage::input_name("input", index);
+            let arg = match input {
+                InputBinding::Buffer(_) if has_lengths => format!("lengths.len{index}"),
+                InputBinding::Buffer(_) => format!("arrayLength(&{name})"),
+                InputBinding::Element(ty)
+                    if let Some(bits) = word_bits
+                        && ty.packed_bits() == Some(bits) =>
                 {
                     write!(loads, "let word{index} = {name}[word];\n        ").unwrap();
                     format!("extractBits(word{index}, slot * {bits}u, {bits}u)")
-                } else {
-                    storage::load(types[index], &name, "i")
                 }
-            })
-            .collect::<Vec<_>>();
+                InputBinding::Element(ty) => storage::load(ty, &name, "i"),
+            };
+
+            args.push(arg);
+        }
 
         if self.uses_index {
             args.push("i".into());
@@ -302,36 +289,28 @@ impl Transform {
 }
 
 pub(crate) fn emit_function(graph: &Graph, root: NodeId, name: &str) -> String {
-    build_function(graph, root, name).0
+    build_function(graph, root, name, collect_arguments(graph)).0
 }
 
-fn build_function(graph: &Graph, root: NodeId, name: &str) -> (String, bool) {
+fn build_function(
+    graph: &Graph,
+    root: NodeId,
+    name: &str,
+    arguments: impl IntoIterator<Item = (u32, Type)>,
+) -> (String, bool) {
     let (body, uses_index) = emit_body(graph, root);
-    let arguments = collect_arguments(graph);
-    let mut source = format!("fn {name}(");
-
-    for (position, (index, ty)) in arguments.iter().enumerate() {
-        if position != 0 {
-            source.push_str(", ");
-        }
-
-        write!(source, "arg{index}: {}", emit_type(*ty)).unwrap();
-    }
+    let mut params = arguments
+        .into_iter()
+        .map(|(index, ty)| format!("arg{index}: {}", emit_type(ty)))
+        .collect::<Vec<_>>();
 
     if uses_index {
-        if !arguments.is_empty() {
-            source.push_str(", ");
-        }
-
-        source.push_str("index: u32");
+        params.push("index: u32".into());
     }
 
+    let params = params.join(", ");
     let result = emit_type(graph.get_node(root).ty);
-
-    writeln!(source, ") -> {result} {{").unwrap();
-
-    source.push_str(&body);
-    source.push_str("}\n");
+    let source = format!("fn {name}({params}) -> {result} {{\n{body}}}\n");
 
     (source, uses_index)
 }

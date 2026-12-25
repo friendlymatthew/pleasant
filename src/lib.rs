@@ -9,6 +9,7 @@ mod find_previous;
 mod gpu;
 mod input;
 mod ir;
+mod layout;
 mod monoid;
 mod pipeline;
 mod prefix_scan;

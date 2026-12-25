@@ -1,30 +1,27 @@
-use super::{Transform, emit_inputs, emit_literal, emit_type, storage};
+use super::{Transform, emit_literal, emit_type, storage};
 use crate::{
-    InputShape, StorageType, compiled::Kernel, monoid::SymbolicMonoid, prefix_scan::PrefixScanKind,
+    StorageType, compiled::Kernel, input::InputSignature, layout::KernelLayout,
+    monoid::SymbolicMonoid, prefix_scan::PrefixScanKind,
 };
 
 const WIDTH: u32 = 256;
 
-pub(crate) fn emit_prefix_scan<I: InputShape, O: StorageType>(
+pub(crate) fn emit_prefix_scan<O: StorageType>(
     monoid: &SymbolicMonoid<O>,
     kind: PrefixScanKind,
     transform: Option<Transform>,
 ) -> Kernel {
-    let inputs = emit_inputs(I::TYPES);
-    let binding = I::TYPES.len();
-    let lengths = storage::lengths(I::TYPES, 2);
-    let count = storage::count(I::TYPES, "input");
-    let declaration = storage::output(O::TYPE, "output", binding);
-    let totals = storage::output(O::TYPE, "totals", binding + 1);
+    let inputs = transform.as_ref().map_or(O::INPUTS, |f| f.inputs);
+    let layout = KernelLayout::new(inputs, &[O::TYPE, O::TYPE]);
+    let bindings = storage::bindings(&layout, "input", &["output", "totals"]);
+    let count = storage::count(&layout, "input");
+
     let lanes = storage::lanes(O::TYPE);
     let output = emit_type(O::TYPE);
     let identity = emit_literal(monoid.identity.into());
     let combine = monoid.combine_wgsl();
 
-    let (transform, value) = match transform {
-        Some(function) => (format!("{}\n", function.source), function.call(I::TYPES)),
-        None => (String::new(), storage::load(O::TYPE, "input", "i")),
-    };
+    let (transform, value) = Transform::load(transform, &layout);
 
     let (load, store, total, limit, down_start, guard) = if let Some(bits) = O::TYPE.packed_bits() {
         // Each thread scans one word locally. The shared tree scans word totals
@@ -114,9 +111,7 @@ pub(crate) fn emit_prefix_scan<I: InputShape, O: StorageType>(
 
     // the Brent–Kung algorithm builds inclusive prefixes in shared memory
     let source = format!(
-        r#"{inputs}{lengths}{declaration}
-
-{totals}
+        r#"{bindings}
 
 const WIDTH = {WIDTH}u;
 var<workgroup> scratch: array<{output}, WIDTH>;
@@ -165,8 +160,7 @@ fn main(
 
     Kernel {
         source,
-        inputs: I::TYPES.to_vec(),
-        outputs: vec![O::TYPE, O::TYPE],
+        layout,
         workgroup_size: WIDTH,
         items_per_thread: lanes,
         blocks_per_workgroup: lanes,
@@ -174,10 +168,10 @@ fn main(
 }
 
 pub(crate) fn emit_propagate<T: StorageType>(monoid: &SymbolicMonoid<T>) -> Kernel {
-    let ty = emit_type(T::TYPE);
-    let lengths = storage::lengths(T::TYPES, 1);
-    let count = storage::count(T::TYPES, "output");
-    let declaration = storage::output(T::TYPE, "output", 1);
+    let layout = KernelLayout::new(T::INPUTS, &[T::TYPE]);
+    let bindings = storage::bindings(&layout, "offsets", &["output"]);
+    let count = storage::count(&layout, "output");
+
     let offset = storage::load(T::TYPE, "offsets", "block");
     let lanes = storage::lanes(T::TYPE);
     let threads = WIDTH / lanes;
@@ -205,10 +199,7 @@ pub(crate) fn emit_propagate<T: StorageType>(monoid: &SymbolicMonoid<T>) -> Kern
     let combine = monoid.combine_wgsl();
 
     let source = format!(
-        r#"@group(0) @binding(0)
-var<storage, read> offsets: array<{ty}>;
-
-{lengths}{declaration}
+        r#"{bindings}
 
 {combine}
 @compute @workgroup_size({threads})
@@ -225,8 +216,7 @@ fn main(
 
     Kernel {
         source,
-        inputs: vec![T::TYPE],
-        outputs: vec![T::TYPE],
+        layout,
         workgroup_size: threads,
         items_per_thread: lanes,
         blocks_per_workgroup: 1,
@@ -259,7 +249,7 @@ mod tests {
                 .iter()
                 .filter(|(_, var)| var.binding.is_some())
                 .count(),
-            kernel.inputs.len() + kernel.outputs.len()
+            kernel.layout.binding_count()
         );
     }
 
@@ -268,21 +258,20 @@ mod tests {
         let monoid = SymbolicMonoid::<i32>::new(Sum);
         let map = Pipeline::<u32>::new().map(|x| x.eq(123).select(1i32, -1i32));
 
-        let initial =
-            emit_prefix_scan::<u32, i32>(&monoid, PrefixScanKind::Inclusive, Some(map.transform()));
-        let totals = emit_prefix_scan::<i32, i32>(&monoid, PrefixScanKind::Exclusive, None);
+        let initial = emit_prefix_scan(&monoid, PrefixScanKind::Inclusive, Some(map.transform()));
+        let totals = emit_prefix_scan(&monoid, PrefixScanKind::Exclusive, None);
         let propagate = emit_propagate(&monoid);
 
         for kernel in [&initial, &totals, &propagate] {
             validate(kernel);
         }
 
-        assert_eq!(initial.inputs, [Type::U32]);
-        assert_eq!(initial.outputs, [Type::I32, Type::I32]);
-        assert_eq!(totals.inputs, [Type::I32]);
-        assert_eq!(totals.outputs, initial.outputs);
-        assert_eq!(propagate.inputs, [Type::I32]);
-        assert_eq!(propagate.outputs, [Type::I32]);
+        assert_eq!(initial.layout.inputs, u32::INPUTS);
+        assert_eq!(initial.layout.outputs, [Type::I32, Type::I32]);
+        assert_eq!(totals.layout.inputs, i32::INPUTS);
+        assert_eq!(totals.layout.outputs, initial.layout.outputs);
+        assert_eq!(propagate.layout.inputs, i32::INPUTS);
+        assert_eq!(propagate.layout.outputs, [Type::I32]);
 
         assert_snapshot!(initial.source, @"
         @group(0) @binding(0)

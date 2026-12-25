@@ -5,19 +5,19 @@ use crate::{
     Buffer, ExecutionPlan, Gpu, InputShape, StorageType,
     execution::{Dispatch, linear_grid},
     gpu::capture_errors,
-    input::Input,
+    input::BoundInput,
+    layout::KernelLayout,
     types::Type,
 };
 
 #[derive(Debug, Clone)]
 pub(crate) struct Kernel {
     pub source: String,
-    pub inputs: Vec<Type>,
-    pub outputs: Vec<Type>,
+    pub layout: KernelLayout,
+
     pub workgroup_size: u32,
     pub items_per_thread: u32,
-    // Scans and reductions produce one summary per logical block. A workgroup
-    // owns enough adjacent blocks to write a complete word of summaries.
+    // each workgroup writes a complete word of block summaries
     pub blocks_per_workgroup: u32,
 }
 
@@ -31,42 +31,6 @@ pub(crate) fn checked_block_size(workgroup_size: u32, items_per_thread: u32) -> 
 }
 
 impl Kernel {
-    fn needs_lengths(&self) -> bool {
-        self.inputs.iter().any(|ty| ty.packed_bits().is_some())
-    }
-
-    fn pipeline_layout(&self, device: &wgpu::Device, label: &str) -> wgpu::PipelineLayout {
-        use wgpu::BufferBindingType::{Storage, Uniform};
-
-        let entries = self
-            .inputs
-            .iter()
-            .map(|_| Storage { read_only: true })
-            .chain(self.outputs.iter().map(|_| Storage { read_only: false }))
-            .chain(self.needs_lengths().then_some(Uniform))
-            .enumerate()
-            .map(|(binding, ty)| wgpu::BindGroupLayoutEntry {
-                binding: binding as u32,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            })
-            .collect::<Vec<_>>();
-        let group = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some(label),
-            entries: &entries,
-        });
-        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(label),
-            bind_group_layouts: &[Some(&group)],
-            ..Default::default()
-        })
-    }
-
     pub(crate) fn block_size(&self) -> u32 {
         checked_block_size(self.workgroup_size, self.items_per_thread) / self.blocks_per_workgroup
     }
@@ -82,7 +46,7 @@ impl CompiledKernel {
     fn prepare_dispatch<O: StorageType>(
         &self,
         gpu: &Gpu,
-        input: &[Input<'_>],
+        input: &[BoundInput<'_>],
         output: &Buffer<O>,
     ) -> Result<Dispatch> {
         self.bind_dispatch(gpu, input[0].len, input, &[output])
@@ -94,20 +58,9 @@ impl CompiledKernel {
         &self,
         gpu: &Gpu,
         len: usize,
-        input: &[Input<'_>],
+        input: &[BoundInput<'_>],
         outputs: &[&Buffer<O>],
     ) -> Result<Dispatch> {
-        ensure!(
-            self.kernel
-                .inputs
-                .iter()
-                .copied()
-                .eq(input.iter().map(|input| input.ty))
-                && self.kernel.outputs.len() == outputs.len()
-                && self.kernel.outputs.iter().all(|ty| *ty == O::TYPE),
-            "kernel types do not match the input and output buffers"
-        );
-
         let device = gpu.device();
         let grid = linear_grid(
             len,
@@ -115,47 +68,13 @@ impl CompiledKernel {
             device.limits().max_compute_workgroups_per_dimension,
         )?;
 
-        let mut entries = input
-            .iter()
-            .map(|item| item.raw)
-            .chain(outputs.iter().map(|buffer| buffer.raw()))
-            .enumerate()
-            .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                binding: binding as u32,
-                resource: buffer.as_entire_binding(),
-            })
-            .collect::<Vec<_>>();
-
-        // Packed words include padding. Supply the dispatch and logical input lengths.
-        let params_buffer;
-        if self.kernel.needs_lengths() {
-            use wgpu::util::DeviceExt;
-
-            let mut lengths = vec![u32::try_from(len)?];
-            for item in input {
-                lengths.push(u32::try_from(item.len)?);
-            }
-            params_buffer = capture_errors(device, || {
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("pleasant dispatch parameters"),
-                    contents: bytemuck::cast_slice(&lengths),
-                    usage: wgpu::BufferUsages::UNIFORM,
-                })
-            })?;
-            entries.push(wgpu::BindGroupEntry {
-                binding: entries.len() as u32,
-                resource: params_buffer.as_entire_binding(),
-            });
-        }
-
-        let bindings = capture_errors(device, || {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("pleasant dispatch"),
-                layout: &self.pipeline.get_bind_group_layout(0),
-                entries: &entries,
-            })
-        })
-        .context("failed to create the dispatch bind group")?;
+        let bindings = self.kernel.layout.bind_group(
+            device,
+            &self.pipeline.get_bind_group_layout(0),
+            len,
+            input,
+            outputs,
+        )?;
 
         Ok(Dispatch {
             pipeline: self.pipeline.clone(),
@@ -173,7 +92,7 @@ impl CompiledKernel {
         })
         .with_context(|| format!("failed to create shader module for {label}"))?;
 
-        let layout = capture_errors(device, || kernel.pipeline_layout(device, label))
+        let layout = capture_errors(device, || kernel.layout.pipeline_layout(device, label))
             .with_context(|| format!("failed to create pipeline layout for {label}"))?;
         let pipeline = capture_errors(device, || {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -221,14 +140,19 @@ impl<O: StorageType> CompiledOperation<O> {
         }
     }
 
-    fn prepare(&self, gpu: &Gpu, input: &[Input<'_>], output: &Buffer<O>) -> Result<ExecutionPlan> {
+    fn prepare(
+        &self,
+        gpu: &Gpu,
+        input: &[BoundInput<'_>],
+        output: &Buffer<O>,
+    ) -> Result<ExecutionPlan> {
         match self {
             Self::FindPrevious {
                 transform,
                 summarize,
                 search,
             } => {
-                let prepare = match summarize.kernel.inputs[0] {
+                let prepare = match summarize.kernel.layout.inputs[0].ty() {
                     Type::I32 => prepare_find_previous::<i32, O>,
                     Type::U8 => prepare_find_previous::<u8, O>,
                     Type::U16 => prepare_find_previous::<u16, O>,
@@ -256,7 +180,7 @@ impl<O: StorageType> CompiledOperation<O> {
 
 fn prepare_find_previous<T: StorageType, O: StorageType>(
     gpu: &Gpu,
-    input: &[Input<'_>],
+    input: &[BoundInput<'_>],
     output: &Buffer<O>,
     transform: Option<&CompiledKernel>,
     summarize: &CompiledKernel,
@@ -273,7 +197,7 @@ fn prepare_find_previous<T: StorageType, O: StorageType>(
     let values = if let Some(transform) = transform {
         mapped = gpu.allocate::<T>(len)?;
         dispatches.push(transform.prepare_dispatch(gpu, input, &mapped)?);
-        Input::new(&mapped)
+        BoundInput::new(&mapped)
     } else {
         input[0]
     };
@@ -290,7 +214,7 @@ fn prepare_find_previous<T: StorageType, O: StorageType>(
     let mut bindings = [values; crate::find_previous::LEVELS];
     for (level, summaries) in levels.iter().enumerate() {
         dispatches.push(summarize.prepare_dispatch(gpu, &[bindings[level]], summaries)?);
-        bindings[level + 1] = Input::new(summaries);
+        bindings[level + 1] = BoundInput::new(summaries);
     }
 
     dispatches.push(search.prepare_dispatch(gpu, &bindings, output)?);
@@ -299,7 +223,7 @@ fn prepare_find_previous<T: StorageType, O: StorageType>(
 
 fn prepare_map<O: StorageType>(
     gpu: &Gpu,
-    input: &[Input<'_>],
+    input: &[BoundInput<'_>],
     output: &Buffer<O>,
     kernel: &CompiledKernel,
 ) -> Result<ExecutionPlan> {
@@ -314,7 +238,7 @@ fn prepare_map<O: StorageType>(
 
 fn prepare_prefix_scan<O: StorageType>(
     gpu: &Gpu,
-    input: &[Input<'_>],
+    input: &[BoundInput<'_>],
     output: &Buffer<O>,
     initial: &CompiledKernel,
     totals: &CompiledKernel,
@@ -339,7 +263,7 @@ fn prepare_prefix_scan<O: StorageType>(
 
 fn scan_level<O: StorageType>(
     gpu: &Gpu,
-    input: &[Input<'_>],
+    input: &[BoundInput<'_>],
     output: &Buffer<O>,
     local: &CompiledKernel,
     totals: &CompiledKernel,
@@ -357,7 +281,7 @@ fn scan_level<O: StorageType>(
         // finish every prefix at the coarser level before reading its offsets
         scan_level(
             gpu,
-            &[Input::new(&block_totals)],
+            &[BoundInput::new(&block_totals)],
             &offsets,
             totals,
             totals,
@@ -368,7 +292,7 @@ fn scan_level<O: StorageType>(
         dispatches.push(propagate.bind_dispatch(
             gpu,
             output.len(),
-            &[Input::new(&offsets)],
+            &[BoundInput::new(&offsets)],
             &[output],
         )?);
     }
@@ -378,7 +302,7 @@ fn scan_level<O: StorageType>(
 
 fn prepare_reduce<O: StorageType>(
     gpu: &Gpu,
-    input: &[Input<'_>],
+    input: &[BoundInput<'_>],
     output: &Buffer<O>,
     initial: &CompiledKernel,
     partial: &CompiledKernel,
@@ -409,7 +333,7 @@ fn prepare_reduce<O: StorageType>(
 
         let dispatch = match &previous {
             None => pass.prepare_dispatch(gpu, input, destination)?,
-            Some(buffer) => pass.prepare_dispatch(gpu, &[Input::new(buffer)], destination)?,
+            Some(buffer) => pass.prepare_dispatch(gpu, &[BoundInput::new(buffer)], destination)?,
         };
 
         dispatches.push(dispatch);
@@ -594,6 +518,7 @@ impl<I: InputShape, O: StorageType> CompiledPipeline<I, O> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::InputSignature;
     use crate::reduction::ReduceConfig;
     use crate::{BitAnd, BitOr, BitXor, Expr, Max, Min, Monoid, Pipeline, Product, Sum};
 
@@ -639,10 +564,10 @@ mod tests {
             panic!("expected a compiled reduction");
         };
 
-        assert_eq!(initial.kernel.inputs, [Type::U32]);
-        assert_eq!(initial.kernel.outputs, [Type::F32]);
-        assert_eq!(partial.kernel.inputs, initial.kernel.outputs);
-        assert_eq!(partial.kernel.outputs, initial.kernel.outputs);
+        assert_eq!(initial.kernel.layout.inputs, u32::INPUTS);
+        assert_eq!(initial.kernel.layout.outputs, [Type::F32]);
+        assert_eq!(partial.kernel.layout.inputs, f32::INPUTS);
+        assert_eq!(partial.kernel.layout.outputs, initial.kernel.layout.outputs);
 
         assert_eq!(initial.kernel.block_size(), 1024);
         assert_eq!(partial.kernel.block_size(), 1024);

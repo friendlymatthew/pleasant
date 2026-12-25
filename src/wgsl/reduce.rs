@@ -1,7 +1,10 @@
 use std::fmt::Write;
 
-use super::{Transform, emit_inputs, emit_literal, emit_type, storage};
-use crate::{InputShape, Reduction, StorageType, compiled::Kernel, reduction::ReduceConfig};
+use super::{Transform, emit_literal, emit_type, storage};
+use crate::{
+    InputShape, Reduction, StorageType, compiled::Kernel, input::InputSignature,
+    layout::KernelLayout, reduction::ReduceConfig,
+};
 
 pub(crate) fn emit_reduce<I: InputShape, O: StorageType>(
     reduction: &Reduction<I, O>,
@@ -18,29 +21,19 @@ pub(crate) fn emit_reduce<I: InputShape, O: StorageType>(
         .expect("packed workgroup size overflow");
     let items_per_thread = block_size / workgroup_size;
 
-    let (types, transform, value) = match transform {
-        Some(function) => (
-            I::TYPES,
-            format!("{}\n", function.source),
-            function.call(I::TYPES),
-        ),
-        None => (
-            O::TYPES,
-            String::new(),
-            storage::load(O::TYPE, "input", "i"),
-        ),
-    };
+    let inputs = transform.as_ref().map_or(O::INPUTS, |f| f.inputs);
+    let layout = KernelLayout::new(inputs, &[O::TYPE]);
+    let bindings = storage::bindings(&layout, "input", &["output"]);
+    let count = storage::count(&layout, "input");
 
-    let inputs = emit_inputs(types);
-    let lengths = storage::lengths(types, 1);
-    let count = storage::count(types, "input");
-    let declaration = storage::output(O::TYPE, "output", types.len());
+    let (transform, value) = Transform::load(transform, &layout);
+
     let output = emit_type(O::TYPE);
     let identity = emit_literal(reduction.identity().into());
     let combine = reduction.combine_wgsl();
 
     let mut source = format!(
-        r#"{inputs}{lengths}{declaration}
+        r#"{bindings}
 
 var<workgroup> scratch: array<{output}, {workgroup_size}>;
 
@@ -75,8 +68,7 @@ fn main(
 
     Kernel {
         source,
-        inputs: types.to_vec(),
-        outputs: vec![O::TYPE],
+        layout,
         blocks_per_workgroup,
         workgroup_size,
         items_per_thread,
@@ -164,10 +156,10 @@ mod tests {
         let initial = reduction.kernel(ReducePass::Initial, config);
         let partial = reduction.kernel(ReducePass::Partial, config);
 
-        assert_eq!(initial.inputs, [Type::U32]);
-        assert_eq!(initial.outputs, [Type::F32]);
-        assert_eq!(partial.inputs, initial.outputs);
-        assert_eq!(partial.outputs, initial.outputs);
+        assert_eq!(initial.layout.inputs, u32::INPUTS);
+        assert_eq!(initial.layout.outputs, [Type::F32]);
+        assert_eq!(partial.layout.inputs, f32::INPUTS);
+        assert_eq!(partial.layout.outputs, initial.layout.outputs);
 
         for kernel in [&initial, &partial] {
             assert_eq!(kernel.workgroup_size, config.workgroup_size);

@@ -2,64 +2,84 @@ use anyhow::{Result, ensure};
 
 use crate::{
     Buffer, Gpu, StorageType,
+    ir::NodeId,
     shape::Shape,
     types::{GpuType, Type},
 };
 
-/// the input element types of a pipeline, in binding order
+// scalar functions also support symbolic inputs such as bool
+pub trait InputSignature: Shape {
+    const INPUTS: &'static [InputBinding];
+}
+
+impl<T: GpuType> InputSignature for T {
+    const INPUTS: &'static [InputBinding] = &[InputBinding::Element(T::TYPE)];
+}
+
+/// the input buffers of a pipeline in binding order
 /// a single input takes a buffer reference. Zipped inputs take a flat tuple
 /// of buffer references, even when the mapped values are nested
-pub trait InputShape: Shape {
+pub trait InputShape: InputSignature {
     type Buffers<'a>;
 
     #[doc(hidden)]
-    const TYPES: &'static [Type];
+    type Appended<T: InputSlot>;
 
     #[doc(hidden)]
-    fn bind<'a>(gpu: &Gpu, buffers: Self::Buffers<'a>) -> Result<impl AsRef<[Input<'a>]>>;
+    fn bind<'a>(gpu: &Gpu, buffers: Self::Buffers<'a>) -> Result<impl AsRef<[BoundInput<'a>]>>;
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum InputKind {
-    Element,
-    Buffer,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputBinding {
+    Element(Type),
+    Buffer(Type),
 }
 
-pub trait InputSlot: Shape {
+impl InputBinding {
+    // lookup arguments pass the logical length to the transform
+    pub(crate) fn argument_type(self) -> Type {
+        match self {
+            Self::Element(ty) => ty,
+            Self::Buffer(_) => Type::U32,
+        }
+    }
+
+    pub(crate) fn ty(self) -> Type {
+        match self {
+            Self::Element(ty) | Self::Buffer(ty) => ty,
+        }
+    }
+}
+
+pub trait InputSlot: Shape<Ids = NodeId> {
     type Element: StorageType;
-    const KIND: InputKind;
+    const BINDING: InputBinding;
 }
 
 impl<T: StorageType> InputSlot for T {
     type Element = T;
-    const KIND: InputKind = InputKind::Element;
+    const BINDING: InputBinding = InputBinding::Element(T::TYPE);
 }
 
 impl<T: StorageType> InputSlot for Buffer<T> {
     type Element = T;
-    const KIND: InputKind = InputKind::Buffer;
-}
-
-pub trait AppendInput<T: InputSlot>: InputShape {
-    type Appended: InputShape;
+    const BINDING: InputBinding = InputBinding::Buffer(T::TYPE);
 }
 
 /// a borrowed binding after checking device ownership
 #[derive(Clone, Copy)]
-pub struct Input<'a> {
+pub struct BoundInput<'a> {
     pub(crate) raw: &'a wgpu::Buffer,
-    pub(crate) ty: Type,
+    pub(crate) binding: InputBinding,
     pub(crate) len: usize,
-    pub(crate) kind: InputKind,
 }
 
-impl<'a> Input<'a> {
+impl<'a> BoundInput<'a> {
     pub(crate) fn new<T: StorageType>(buffer: &'a Buffer<T>) -> Self {
         Self {
             raw: buffer.raw(),
-            ty: T::TYPE,
+            binding: T::BINDING,
             len: buffer.len(),
-            kind: InputKind::Element,
         }
     }
 
@@ -70,12 +90,12 @@ impl<'a> Input<'a> {
         );
 
         ensure!(
-            T::KIND != InputKind::Buffer || !buffer.is_empty(),
+            matches!(T::BINDING, InputBinding::Element(_)) || !buffer.is_empty(),
             "lookup buffers must be nonempty"
         );
 
         Ok(Self {
-            kind: T::KIND,
+            binding: T::BINDING,
             ..Self::new(buffer)
         })
     }
@@ -83,54 +103,50 @@ impl<'a> Input<'a> {
 
 impl<T: StorageType> InputShape for T {
     type Buffers<'a> = &'a Buffer<T>;
+    type Appended<U: InputSlot> = (T, U);
 
-    const TYPES: &'static [Type] = &[T::TYPE];
-
-    fn bind<'a>(gpu: &Gpu, buffer: Self::Buffers<'a>) -> Result<impl AsRef<[Input<'a>]>> {
-        Ok([Input::bind::<T>(gpu, buffer)?])
+    fn bind<'a>(gpu: &Gpu, buffer: Self::Buffers<'a>) -> Result<impl AsRef<[BoundInput<'a>]>> {
+        Ok([BoundInput::bind::<T>(gpu, buffer)?])
     }
-}
-
-impl<T: StorageType, U: InputSlot> AppendInput<U> for T {
-    type Appended = (T, U);
 }
 
 // generate flat binding tuples up to the same arity as Shape
 macro_rules! impl_inputs {
-    ($first:ident:$head:ident, $second:ident:$next:ident $(, $rest:ident:$tail:ident)*) => {
-        impl<$first: InputSlot, $second: InputSlot, $($rest: InputSlot),*>
-            InputShape for ($first, $second, $($rest,)*) {
-            type Buffers<'a> = (&'a Buffer<$first::Element>, &'a Buffer<$second::Element>, $(&'a Buffer<$rest::Element>,)*);
+    ($first:ident:$head:ident, $($rest:ident:$tail:ident),+) => {
+        impl<$first: InputSlot, $($rest: InputSlot),+>
+            InputSignature for ($first, $($rest,)+) {
+            const INPUTS: &'static [InputBinding] = &[
+                $first::BINDING, $($rest::BINDING,)+
+            ];
+        }
 
-            const TYPES: &'static [Type] = &[$first::Element::TYPE, $second::Element::TYPE, $($rest::Element::TYPE,)*];
+        impl<$first: InputSlot, $($rest: InputSlot),+>
+            InputShape for ($first, $($rest,)+) {
+            type Buffers<'a> = (&'a Buffer<$first::Element>, $(&'a Buffer<$rest::Element>,)+);
 
-            fn bind<'a>(gpu: &Gpu, buffers: Self::Buffers<'a>) -> Result<impl AsRef<[Input<'a>]>> {
-                let ($head, $next, $($tail,)*) = buffers;
+            type Appended<T: InputSlot> = ($first, $($rest,)+ T);
+
+            fn bind<'a>(gpu: &Gpu, buffers: Self::Buffers<'a>) -> Result<impl AsRef<[BoundInput<'a>]>> {
+                let ($head, $($tail,)+) = buffers;
+
                 let bindings = [
-                    Input::bind::<$first>(gpu, $head)?,
-                    Input::bind::<$second>(gpu, $next)?,
-                    $(Input::bind::<$rest>(gpu, $tail)?,)*
+                    BoundInput::bind::<$first>(gpu, $head)?,
+                    $(BoundInput::bind::<$rest>(gpu, $tail)?,)+
                 ];
 
                 for (index, input) in bindings.iter().enumerate().skip(1) {
-                    ensure!(input.kind == InputKind::Buffer || input.len == bindings[0].len,
+                    ensure!(
+                        matches!(input.binding, InputBinding::Buffer(_)) || input.len == bindings[0].len,
                         "zip requires equal lengths, input {index} has {} elements, expected {}",
-                        input.len, bindings[0].len);
+                        input.len, bindings[0].len
+                    );
                 }
 
                 Ok(bindings)
             }
         }
 
-        impl_inputs!(@append $first, $second $(, $rest)*);
-        impl_inputs!($second:$next $(, $rest:$tail)*);
-    };
-    (@append $a:ident, $b:ident) => {};
-    (@append $a:ident, $b:ident, $($c:ident),+) => {
-        impl<$a: InputSlot, $b: InputSlot, $($c: InputSlot),+>
-            AppendInput<$a> for ($b, $($c,)+) {
-            type Appended = ($b, $($c,)+ $a);
-        }
+        impl_inputs!($($rest:$tail),+);
     };
     ($last:ident:$value:ident) => {};
 }

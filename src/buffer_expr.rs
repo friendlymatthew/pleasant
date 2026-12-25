@@ -87,14 +87,7 @@ mod tests {
     fn get_defers_the_read_until_unwrap_or() {
         let graph = Graph::new();
         let index = graph.input::<u32>(0);
-        let length = Expr::<u32>::new(
-            &graph,
-            Node::BufferLength {
-                binding: 1,
-                element: crate::types::Type::I32,
-            },
-        )
-        .id();
+        let length = graph.input::<u32>(1).id();
         let table = Buffer::<i32>::view(&graph, &length);
         let lookup: OptionExpr<'_, i32> = table.get(index);
 

@@ -1,19 +1,21 @@
 use std::fmt::Write;
 
-use super::{emit_inputs, emit_type, storage};
+use super::{emit_type, storage};
 use crate::{
     StorageType,
     compiled::Kernel,
     find_previous::{LEVELS, WIDTH},
+    input::InputBinding,
+    layout::KernelLayout,
     types::Type,
 };
 
 pub(crate) fn emit_find_previous<T: StorageType>(predicate: &str) -> Kernel {
-    let inputs = vec![T::TYPE; LEVELS];
-    let bindings = emit_inputs(&inputs);
+    let layout = KernelLayout::new(&[InputBinding::Element(T::TYPE); LEVELS], &[Type::U32]);
+    let bindings = storage::bindings(&layout, "input", &["output"]);
+    let count = storage::count(&layout, "input");
     let ty = emit_type(T::TYPE);
-    let lengths = storage::lengths(&inputs, 1);
-    let count = storage::count(&inputs, "input");
+
     let base = storage::load(T::TYPE, "input", "index");
     let current = storage::load(T::TYPE, "input", "i");
     let mut cases = String::new();
@@ -29,8 +31,7 @@ pub(crate) fn emit_find_previous<T: StorageType>(predicate: &str) -> Kernel {
 
     let workgroup_size = 256;
     let source = format!(
-        r#"{bindings}{lengths}@group(0) @binding({LEVELS})
-var<storage, read_write> output: array<u32>;
+        r#"{bindings}
 
 {predicate}
 fn read_level(level: u32, index: u32) -> {ty} {{
@@ -86,8 +87,7 @@ fn main(
 
     Kernel {
         source,
-        inputs,
-        outputs: vec![Type::U32],
+        layout,
         workgroup_size,
         items_per_thread: 1,
         blocks_per_workgroup: 1,
@@ -110,8 +110,11 @@ mod tests {
             .validate(&module)
             .unwrap();
 
-        assert_eq!(kernel.inputs, vec![Type::I32; LEVELS]);
-        assert_eq!(kernel.outputs, [Type::U32]);
+        assert_eq!(
+            kernel.layout.inputs,
+            [InputBinding::Element(Type::I32); LEVELS]
+        );
+        assert_eq!(kernel.layout.outputs, [Type::U32]);
         insta::assert_snapshot!(kernel.source, @"
         @group(0) @binding(0)
         var<storage, read> input: array<i32>;

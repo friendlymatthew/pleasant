@@ -1,23 +1,20 @@
-use super::{Transform, emit_inputs, storage};
+use super::{Transform, storage};
 use crate::{
-    InputShape, StorageType,
+    StorageType,
     compiled::{Kernel, checked_block_size},
+    layout::KernelLayout,
 };
 
 /// generates a one-dimensional map over equally sized storage buffers
-pub(crate) fn emit_map<I: InputShape, O: StorageType>(
-    transform: Transform,
-    workgroup_size: u32,
-) -> Kernel {
+pub(crate) fn emit_map<O: StorageType>(transform: Transform, workgroup_size: u32) -> Kernel {
     let items_per_thread = storage::lanes(O::TYPE);
     let block_size = checked_block_size(workgroup_size, items_per_thread);
 
-    let inputs = emit_inputs(I::TYPES);
-    let count = storage::count(I::TYPES, "input");
-    let lengths = storage::lengths(I::TYPES, 1);
-    let binding = I::TYPES.len();
-    let output = storage::output(O::TYPE, "output", binding);
-    let (loads, call) = transform.map_call(I::TYPES, O::TYPE.packed_bits());
+    let layout = KernelLayout::new(transform.inputs, &[O::TYPE]);
+    let bindings = storage::bindings(&layout, "input", &["output"]);
+    let count = storage::count(&layout, "input");
+
+    let (loads, call) = transform.map_call(&layout, O::TYPE.packed_bits());
     let body = if let Some(bits) = O::TYPE.packed_bits() {
         let store = storage::word_store(bits, &count, &loads, &call);
         format!("let word = (group.y * grid.x + group.x) * {workgroup_size}u + lane;\n    {store}")
@@ -29,7 +26,7 @@ pub(crate) fn emit_map<I: InputShape, O: StorageType>(
     let transform = transform.source;
 
     let source = format!(
-        r#"{inputs}{lengths}{output}
+        r#"{bindings}
 
 {transform}
 @compute @workgroup_size({workgroup_size})
@@ -45,8 +42,7 @@ fn main(
 
     Kernel {
         source,
-        inputs: I::TYPES.to_vec(),
-        outputs: vec![O::TYPE],
+        layout,
         workgroup_size,
         items_per_thread,
         blocks_per_workgroup: 1,

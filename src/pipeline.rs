@@ -2,10 +2,10 @@ use anyhow::Result;
 use std::{marker::PhantomData, rc::Rc};
 
 use crate::{
-    Buffer, CompiledPipeline, Expr, Gpu, InputShape,
+    Buffer, CompiledPipeline, Gpu, InputShape,
     compiled::Kernel,
-    input::AppendInput,
-    ir::{Graph, Node},
+    input::{InputSignature, InputSlot},
+    ir::{Graph, Node, TypedNode},
     shape::{IntoShape, Shape},
     types::{GpuType, StorageType},
     wgsl,
@@ -48,7 +48,28 @@ impl<I: GpuType> Pipeline<I> {
     }
 }
 
-impl<I: Shape, O: Shape> Pipeline<I, O> {
+impl<I: InputShape, O: Shape> Pipeline<I, O>
+where
+    O::Ids: Clone,
+{
+    fn append<T: InputSlot>(&self) -> Pipeline<I::Appended<T>, (O, T)>
+    where
+        I::Appended<T>: InputShape,
+    {
+        // fork so siblings can use the same argument slot for different types
+        let graph = Rc::new(self.graph.as_ref().clone());
+        let argument = graph.push_node(TypedNode {
+            ty: T::BINDING.argument_type(),
+            node: Node::Arg(I::INPUTS.len() as u32),
+        });
+
+        Pipeline {
+            graph,
+            roots: (self.roots.clone(), argument),
+            marker: PhantomData,
+        }
+    }
+
     /// pairs the current value with the next input buffer's element
     /// supply all buffers in order, on the same GPU and with equal lengths
     /// chaining zips nests the values but keeps the buffer tuple flat
@@ -77,21 +98,11 @@ impl<I: Shape, O: Shape> Pipeline<I, O> {
     ///     let _ = p.run((y, x));
     /// }
     /// ```
-    pub fn zip<T: StorageType>(&self) -> Pipeline<I::Appended, (O, T)>
+    pub fn zip<T: StorageType>(&self) -> Pipeline<I::Appended<T>, (O, T)>
     where
-        I: AppendInput<T>,
-        O::Ids: Clone,
+        I::Appended<T>: InputShape,
     {
-        // adding an argument changes the function signature. Fork here so
-        // sibling pipelines may use the same argument slot for different types
-        let graph = Rc::new(self.graph.as_ref().clone());
-        let rhs = graph.input::<T>(I::TYPES.len() as u32).id();
-
-        Pipeline {
-            graph,
-            roots: (self.roots.clone(), rhs),
-            marker: PhantomData,
-        }
+        self.append::<T>()
     }
 
     /// bind a nonempty read-only lookup buffer alongside the current value
@@ -127,28 +138,15 @@ impl<I: Shape, O: Shape> Pipeline<I, O> {
     /// use pleasant::Pipeline;
     /// let _ = Pipeline::<u32>::new().with_buffer::<f32>().map(|(i, b)| b.get(i).unwrap_or(0u32));
     /// ```
-    pub fn with_buffer<T: StorageType>(&self) -> Pipeline<I::Appended, (O, Buffer<T>)>
+    pub fn with_buffer<T: StorageType>(&self) -> Pipeline<I::Appended<Buffer<T>>, (O, Buffer<T>)>
     where
-        I: AppendInput<Buffer<T>>,
-        O::Ids: Clone,
+        I::Appended<Buffer<T>>: InputShape,
     {
-        let graph = Rc::new(self.graph.as_ref().clone());
-        let length = Expr::<u32>::new(
-            &graph,
-            Node::BufferLength {
-                binding: I::TYPES.len() as u32,
-                element: T::TYPE,
-            },
-        )
-        .id();
-
-        Pipeline {
-            graph,
-            roots: (self.roots.clone(), length),
-            marker: PhantomData,
-        }
+        self.append::<Buffer<T>>()
     }
+}
 
+impl<I: Shape, O: Shape> Pipeline<I, O> {
     /// pairs each value with its zero-based input position as a symbolic `u32`
     /// note: the index is computed in the kernel and needs no extra buffer
     ///
@@ -204,7 +202,7 @@ impl<I: Shape, O: Shape> Pipeline<I, O> {
     }
 }
 
-impl<I: Shape, O: GpuType> Pipeline<I, O> {
+impl<I: InputSignature, O: GpuType> Pipeline<I, O> {
     /// emits the scalar function and any read-only lookup declarations
     /// each lookup argument supplies its logical length in elements
     pub fn function_wgsl(&self) -> String {
@@ -212,17 +210,17 @@ impl<I: Shape, O: GpuType> Pipeline<I, O> {
     }
 
     pub(crate) fn transform(&self) -> wgsl::Transform {
-        wgsl::emit_transform(&self.graph, self.roots)
+        wgsl::emit_transform(&self.graph, self.roots, I::INPUTS)
     }
 }
 
 impl<I: InputShape, O: StorageType> Pipeline<I, O> {
     pub(crate) fn is_identity(&self) -> bool {
-        I::TYPES.len() == 1 && matches!(self.graph.get_node(self.roots).node, Node::Arg(0))
+        I::INPUTS.len() == 1 && matches!(self.graph.get_node(self.roots).node, Node::Arg(0))
     }
 
     pub(crate) fn kernel(&self) -> Kernel {
-        wgsl::emit_map::<I, O>(self.transform(), 256)
+        wgsl::emit_map::<O>(self.transform(), 256)
     }
 
     /// compiles this computation on the given device without binding buffers
@@ -278,7 +276,7 @@ mod tests {
         module
     }
 
-    fn validated_shader<I: Shape, O: GpuType>(pipeline: &Pipeline<I, O>) -> String {
+    fn validated_shader<I: InputSignature, O: GpuType>(pipeline: &Pipeline<I, O>) -> String {
         let source = pipeline.function_wgsl();
         validate(&source);
 
@@ -288,8 +286,8 @@ mod tests {
     fn validated_kernel<I: InputShape, O: StorageType>(pipeline: &Pipeline<I, O>) -> String {
         let kernel = pipeline.kernel();
 
-        assert_eq!(kernel.inputs, I::TYPES);
-        assert_eq!(kernel.outputs, [O::TYPE]);
+        assert_eq!(kernel.layout.inputs, I::INPUTS);
+        assert_eq!(kernel.layout.outputs, [O::TYPE]);
 
         let source = pipeline.wgsl();
         assert_eq!(source, kernel.source);
@@ -302,7 +300,7 @@ mod tests {
         assert_eq!(entry.stage, naga::ShaderStage::Compute);
         assert_eq!(entry.workgroup_size, [kernel.workgroup_size, 1, 1]);
 
-        let bindings: Vec<_> = module
+        let mut bindings: Vec<_> = module
             .global_variables
             .iter()
             .map(|(_, var)| {
@@ -311,14 +309,30 @@ mod tests {
             })
             .collect();
 
+        bindings.sort_unstable();
+
         assert_eq!(
             bindings,
-            (0..=I::TYPES.len() as u32)
+            (0..kernel.layout.binding_count() as u32)
                 .map(|i| (0, i))
                 .collect::<Vec<_>>()
         );
 
         source
+    }
+
+    #[test]
+    fn packed_elements_and_lookups_share_a_length_uniform() {
+        let pipeline = Pipeline::<u8>::new()
+            .zip::<u8>()
+            .with_buffer::<u8>()
+            .map(|((x, y), table)| x + y + table.get(0).unwrap_or(0));
+
+        let source = validated_kernel(&pipeline);
+
+        assert!(source.contains("@binding(4)\nvar<uniform> lengths"));
+        assert!(source.contains("lengths.len2"));
+        assert!(source.contains("input2["));
     }
 
     #[test]
@@ -468,7 +482,7 @@ mod tests {
     #[test]
     fn custom_workgroup_size_matches_metadata() {
         let pipeline = Pipeline::<i32>::new();
-        let kernel = wgsl::emit_map::<i32, i32>(pipeline.transform(), 64);
+        let kernel = wgsl::emit_map::<i32>(pipeline.transform(), 64);
 
         assert_eq!(kernel.workgroup_size, 64);
         assert_eq!(kernel.items_per_thread, 1);

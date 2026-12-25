@@ -83,13 +83,10 @@ impl<I: InputShape, O: StorageType> PrefixScan<I, O> {
     }
 
     pub fn compile(&self, gpu: &Gpu) -> Result<CompiledPipeline<I, O>> {
-        let initial = wgsl::emit_prefix_scan::<I, O>(
-            &self.monoid,
-            self.kind,
-            Some(self.pipeline.transform()),
-        );
+        let initial =
+            wgsl::emit_prefix_scan(&self.monoid, self.kind, Some(self.pipeline.transform()));
 
-        let totals = wgsl::emit_prefix_scan::<O, O>(&self.monoid, PrefixScanKind::Exclusive, None);
+        let totals = wgsl::emit_prefix_scan(&self.monoid, PrefixScanKind::Exclusive, None);
         let propagate = wgsl::emit_propagate(&self.monoid);
 
         CompiledPipeline::compile_prefix_scan(gpu, initial, totals, propagate)

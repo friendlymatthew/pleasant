@@ -198,12 +198,15 @@ fn emit_node(graph: &Graph, TypedNode { ty, node }: TypedNode) -> Option<String>
     }
 }
 
-fn emit_body(graph: &Graph, root: NodeId) -> (String, bool) {
+fn emit_body<const N: usize>(graph: &Graph, roots: [NodeId; N]) -> (String, bool) {
     let mut uses_index = false;
-    let reachable = graph.reachable(root);
+    let reachable = graph.reachable_roots(&roots);
     let mut source = String::new();
 
-    for (id, node) in graph.iter().take(root.index() + 1) {
+    for (id, node) in graph
+        .iter()
+        .take(roots.iter().map(|r| r.index()).max().unwrap() + 1)
+    {
         if !reachable[id.index()] {
             continue;
         }
@@ -242,7 +245,14 @@ fn emit_body(graph: &Graph, root: NodeId) -> (String, bool) {
         }
     }
 
-    writeln!(source, "    return {};", emit_operand(graph, root)).unwrap();
+    let values = roots.map(|root| emit_operand(graph, root));
+    let result = match &values[..] {
+        [value] => value.clone(),
+        [left, right] => format!("PairResult({left}, {right})"),
+        _ => unreachable!(),
+    };
+
+    writeln!(source, "    return {result};").unwrap();
 
     (source, uses_index)
 }
@@ -269,12 +279,20 @@ pub(crate) struct Transform {
 }
 
 pub(crate) fn emit_transform(graph: &Graph, root: NodeId, inputs: Vec<InputBinding>) -> Transform {
+    transform(graph, [root], inputs)
+}
+
+pub(super) fn transform<const N: usize>(
+    graph: &Graph,
+    roots: [NodeId; N],
+    inputs: Vec<InputBinding>,
+) -> Transform {
     let arguments = inputs
         .iter()
         .enumerate()
         .map(|(index, input)| (index as u32, input.argument_type()));
 
-    let (source, uses_index) = build_function(graph, root, "transform", arguments);
+    let (source, uses_index) = build_function(graph, roots, "transform", arguments);
 
     Transform {
         inputs,
@@ -355,16 +373,16 @@ impl Transform {
 }
 
 pub(crate) fn emit_function(graph: &Graph, root: NodeId, name: &str) -> String {
-    build_function(graph, root, name, collect_arguments(graph)).0
+    build_function(graph, [root], name, collect_arguments(graph)).0
 }
 
-fn build_function(
+fn build_function<const N: usize>(
     graph: &Graph,
-    root: NodeId,
+    roots: [NodeId; N],
     name: &str,
     arguments: impl IntoIterator<Item = (u32, Type)>,
 ) -> (String, bool) {
-    let (body, uses_index) = emit_body(graph, root);
+    let (body, uses_index) = emit_body(graph, roots);
     let mut params = arguments
         .into_iter()
         .map(|(index, ty)| format!("arg{index}: {}", emit_type(ty)))
@@ -375,7 +393,11 @@ fn build_function(
     }
 
     let params = params.join(", ");
-    let result = emit_type(graph.get_node(root).ty);
+    let result = if N == 2 {
+        "PairResult".into()
+    } else {
+        emit_type(graph.get_node(roots[0]).ty)
+    };
     let source = format!("fn {name}({params}) -> {result} {{\n{body}}}\n");
 
     (source, uses_index)
@@ -514,8 +536,8 @@ mod tests {
             node: Node::Lit(Lit::I32(-7)),
         });
 
-        assert_eq!(emit_body(&graph, arg).0, "    return arg2;\n");
-        assert_eq!(emit_body(&graph, lit).0, "    return (-7i);\n");
+        assert_eq!(emit_body(&graph, [arg]).0, "    return arg2;\n");
+        assert_eq!(emit_body(&graph, [lit]).0, "    return (-7i);\n");
     }
 
     #[test]

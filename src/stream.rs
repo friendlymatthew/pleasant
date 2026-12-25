@@ -288,6 +288,40 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     }
 }
 
+impl<'a, A: StorageType, B: StorageType, L: Length> Stream<'a, (A, B), L> {
+    /// split a pair into two streams in one gpu dispatch
+    ///
+    /// both outputs are written when either stream is used
+    /// compile the branches together to share the dispatch
+    ///
+    /// ```
+    /// # fn main() -> anyhow::Result<()> {
+    /// use pleasant::{Buffer, Compile, Gpu};
+    ///
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
+    /// let (values, flags) = input.iter().map(|x| (x * 2, x.gt(1))).unzip();
+    /// let graph = (values, flags).compile()?;
+    ///
+    /// assert_eq!(graph.dispatch_count(), 1);
+    ///
+    /// let (values, flags) = graph.run()?;
+    ///
+    /// assert_eq!(values.to_vec()?, [2, 4, 6]);
+    /// assert_eq!(flags.to_vec()?, [false, true, true]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn unzip(&self) -> (Stream<'a, A, L>, Stream<'a, B, L>) {
+        let [left, right] = Source::pair(self.inputs.clone(), self.expression.clone());
+
+        (
+            Stream::from_source(self.gpu, left),
+            Stream::from_source(self.gpu, right),
+        )
+    }
+}
+
 impl<'a, L: Length> Stream<'a, u32, L> {
     /// read one value per index, preserving order and duplicates
     ///
@@ -353,6 +387,14 @@ impl<'a, T: StorageType + Integer, L: Length> Stream<'a, T, L> {
 }
 
 impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
+    fn from_source(gpu: &'a Gpu, source: Source<'a>) -> Self {
+        Self::new(
+            gpu,
+            Rc::new([Input::from_source::<O>(source)]),
+            Expression::new(),
+        )
+    }
+
     pub(crate) fn from_buffer(buffer: &'a Buffer<O, L>) -> Self {
         Stream::new(
             &buffer.allocation.gpu,
@@ -645,6 +687,146 @@ mod tests {
     use crate::monoid;
 
     use super::*;
+
+    #[test]
+    fn unzip_shares_classification_and_handles_packed_tails_on_replay() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = Buffer::<u32>::zeros(&gpu, 8195)?;
+        let pairs = input.iter().map(|x| {
+            let shared = x * 7;
+
+            (shared.gt(21), shared.lt(42))
+        });
+
+        let kernel = pairs
+            .expression
+            .unzip_kernel(vec![crate::input::InputBinding::Element(
+                crate::types::Type::U32,
+            )]);
+        assert_eq!(kernel.source.matches(" * 7u").count(), 1);
+
+        let (a, b) = pairs.unzip();
+        let graph = (b, a).compile()?;
+
+        assert_eq!(graph.dispatch_count(), 1);
+
+        for offset in [0, 3] {
+            let data: Vec<_> = (0..input.len() as u32).map(|i| (i + offset) % 11).collect();
+            input.copy_from_slice(&data)?;
+
+            let (b, a) = graph.run()?;
+
+            assert_eq!(a.to_vec()?, data.iter().map(|&x| x > 3).collect::<Vec<_>>());
+            assert_eq!(b.to_vec()?, data.iter().map(|&x| x < 6).collect::<Vec<_>>());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn unzip_mixed_packing_preserves_indices_and_lookup_fallbacks() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let data: Vec<_> = (0..67u8).collect();
+        let input = Buffer::from_slice(&gpu, &data)?;
+        let table = Buffer::from_slice(&gpu, &[2u16, 5, 7])?;
+
+        let (bytes, words) = input
+            .iter()
+            .enumerate()
+            .with_buffer(&table)
+            .map(|((i, byte), t)| (byte + 1, t.get(i).unwrap_or(999)))
+            .unzip();
+        let graph = (bytes, words).compile()?;
+
+        assert_eq!(graph.dispatch_count(), 1);
+
+        let (bytes, words) = graph.run()?;
+        let mut expected = vec![999; data.len()];
+        expected[..3].copy_from_slice(&[2, 5, 7]);
+
+        assert_eq!(bytes.to_vec()?, (1..=67u8).collect::<Vec<_>>());
+        assert_eq!(words.to_vec()?, expected);
+
+        Ok(())
+    }
+
+    #[test]
+    fn unzip_dynamic_branches_share_length_and_rejoin_after_replay() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = Buffer::<u32>::zeros(&gpu, 65)?;
+
+        let (values, flags) = input
+            .iter()
+            .filter(|x| x.gt(0))
+            .map(|x| (x + 1, x.gt(1)))
+            .unzip();
+        let joined = values.zip(&flags).map(|(x, flag)| flag.select(x, 0));
+        let graph = (joined, values, flags).compile()?;
+
+        // predicate, word scan, scatter, unzip and rejoined map
+        assert_eq!(graph.dispatch_count(), 5);
+
+        for n in [65, 0, 33, 1] {
+            let mut data = vec![0; input.len()];
+            data[..n].fill(2);
+            input.copy_from_slice(&data)?;
+
+            let (joined, values, flags) = graph.run()?;
+
+            assert_eq!(values.read_len()?, n);
+            assert_eq!(joined.to_vec()?, vec![3; n]);
+            assert_eq!(values.to_vec()?, vec![3; n]);
+            assert_eq!(flags.to_vec()?, vec![true; n]);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn unzip_supports_structs_independent_graphs_and_destinations() -> Result<()> {
+        #[derive(Clone, Copy, Debug, PartialEq, crate::GpuStruct)]
+        #[repr(C)]
+        struct Entry {
+            index: u32,
+            value: u32,
+        }
+
+        let gpu = Gpu::new()?;
+        let input = Buffer::from_slice(&gpu, &[3u32, 5])?;
+        let output = Buffer::<u32>::zeros(&gpu, 2)?;
+        let (entries, values) = input
+            .iter()
+            .enumerate()
+            .map(|(i, x)| (Entry::expr(i, x), x * 2))
+            .unzip();
+
+        assert!(values.compile_into(&input).is_err());
+        assert!(values.compile_into(&Buffer::zeros(&gpu, 1)?).is_err());
+
+        let first = entries.compile()?;
+        let second = values.compile_into(&output)?;
+        let entries = first.run()?;
+
+        input.copy_from_slice(&[10, 20])?;
+        second.run()?;
+
+        assert_eq!(
+            entries.to_vec()?,
+            [Entry { index: 0, value: 3 }, Entry { index: 1, value: 5 }]
+        );
+        assert_eq!(output.to_vec()?, [20, 40]);
+
+        let empty = Buffer::<u32>::zeros(&gpu, 0)?;
+        let graph = empty.iter().enumerate().unzip().compile()?;
+
+        assert_eq!(graph.dispatch_count(), 0);
+
+        let (left, right) = graph.run()?;
+
+        assert!(left.is_empty() && right.is_empty());
+
+        Ok(())
+    }
 
     #[test]
     fn integer_casts_match_rust_at_width_and_sign_boundaries() -> Result<()> {

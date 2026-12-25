@@ -1,5 +1,5 @@
 use crate::{
-    StorageType,
+    Expression, StorageType,
     buffer::Allocation,
     graph::{ComputeGraphBuilder, Operation},
     input::Input,
@@ -66,6 +66,25 @@ impl<'a> Source<'a> {
                     .record(&inputs, &operation, output.as_ref())?
                     .allocation)
             }),
+        })
+    }
+
+    pub(crate) fn pair<A: StorageType, B: StorageType>(
+        inputs: Rc<[Input<'a>]>,
+        expression: Expression<(A, B)>,
+    ) -> [Self; 2] {
+        let ids = [ProducerId::new(), ProducerId::new()];
+
+        std::array::from_fn(|side| {
+            let inputs = inputs.clone();
+            let expression = expression.clone();
+
+            Self::Deferred(Producer {
+                id: ids[side],
+                prepare: Rc::new(move |builder, destination| {
+                    builder.record_pair(&inputs, &expression, ids, side, destination)
+                }),
+            })
         })
     }
 

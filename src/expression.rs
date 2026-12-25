@@ -47,6 +47,17 @@ impl<T: StorageType> Expression<T> {
     }
 }
 
+impl<A: StorageType, B: StorageType> Expression<(A, B)> {
+    pub(crate) fn unzip_kernel(&self, inputs: Vec<InputBinding>) -> Kernel {
+        wgsl::emit_unzip(
+            &self.graph,
+            [self.roots.0, self.roots.1],
+            inputs,
+            &[A::TYPE, B::TYPE],
+        )
+    }
+}
+
 impl<T: StorageType> Operation<T> for Expression<T> {
     fn is_identity(&self) -> bool {
         matches!(self.graph.get_node(self.roots).node, Node::Arg(0))

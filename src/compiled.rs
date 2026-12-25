@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 
 use crate::{
     Buffer, Gpu, StorageType,
+    buffer::Allocation,
     execution::{Dispatch, linear_grid},
     gpu::capture_errors,
     input::BoundInput,
@@ -90,17 +91,17 @@ impl CompiledKernel {
         input: &[BoundInput<'_>],
         output: &Buffer<O>,
     ) -> Result<Dispatch> {
-        self.bind_dispatch(gpu, input[0].len, input, &[output])
+        self.bind_dispatch(gpu, input[0].len, input, &[&output.allocation])
     }
 
     // propagation runs over the output length, while its input holds only
     // one offset per block. Local scans also bind a second writable buffer
-    pub(crate) fn bind_dispatch<O: StorageType>(
+    pub(crate) fn bind_dispatch(
         &self,
         gpu: &Gpu,
         len: usize,
         input: &[BoundInput<'_>],
-        outputs: &[&Buffer<O>],
+        outputs: &[&Allocation],
     ) -> Result<Dispatch> {
         let device = gpu.device();
         let grid = linear_grid(

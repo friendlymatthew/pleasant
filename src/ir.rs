@@ -332,7 +332,7 @@ impl Graph {
         self.reachable_roots(&root)
     }
 
-    fn reachable_roots(&self, roots: &impl Remap) -> Vec<bool> {
+    pub(crate) fn reachable_roots(&self, roots: &impl Remap) -> Vec<bool> {
         let nodes = self.nodes.borrow();
         let mut reachable = vec![false; nodes.len()];
         let mut end = 0;

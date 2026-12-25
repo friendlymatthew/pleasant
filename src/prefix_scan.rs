@@ -101,7 +101,12 @@ fn scan_level<O: StorageType>(
     let summaries = local.summary_count(input[0].len);
     let block_totals = Buffer::<O>::zeros(gpu, summaries)?;
 
-    dispatches.push(local.bind_dispatch(gpu, input[0].len, input, &[output, &block_totals])?);
+    dispatches.push(local.bind_dispatch(
+        gpu,
+        input[0].len,
+        input,
+        &[&output.allocation, &block_totals.allocation],
+    )?);
 
     if summaries > 1 {
         let offsets = Buffer::<O>::zeros(gpu, summaries)?;
@@ -121,7 +126,7 @@ fn scan_level<O: StorageType>(
             gpu,
             output.len(),
             &[BoundInput::new(&offsets)],
-            &[output],
+            &[&output.allocation],
         )?);
     }
 

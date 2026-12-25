@@ -5,7 +5,7 @@ use crate::{
     Buffer, Expression, Gpu, StorageType,
     buffer::Allocation,
     execution::Commands,
-    input::{self, BoundInput, Input},
+    input::{self, BoundInput, Input, InputBinding},
     source::{Producer, ProducerId, Source},
 };
 
@@ -168,6 +168,95 @@ impl ComputeGraphBuilder {
         Ok(output)
     }
 
+    fn resolve_inputs(&mut self, inputs: &[Input<'_>]) -> Result<Vec<(Allocation, InputBinding)>> {
+        inputs
+            .iter()
+            .map(|input| {
+                let buffer = self.resolve(input.source())?;
+
+                ensure!(
+                    Some(&buffer.raw) != self.destination.as_ref(),
+                    "a stream requires distinct input and output buffers"
+                );
+
+                Ok((buffer, input.binding()))
+            })
+            .collect()
+    }
+
+    fn allocate<T: StorageType>(
+        &self,
+        expected: usize,
+        count: Option<std::sync::Arc<Buffer<u32>>>,
+        destination: Option<&Buffer<T>>,
+    ) -> Result<Buffer<T>> {
+        if let Some(output) = destination {
+            ensure!(
+                output.belongs_to(&self.gpu),
+                "buffer and stream belong to different GPU devices"
+            );
+            ensure!(
+                output.len() == expected,
+                "expected {expected} output elements, received {}",
+                output.len()
+            );
+            Ok(output.clone())
+        } else {
+            let mut output = Buffer::zeros(&self.gpu, expected)?;
+            output.allocation.count = count;
+
+            Ok(output)
+        }
+    }
+
+    pub(crate) fn record_pair<A: StorageType, B: StorageType>(
+        &mut self,
+        inputs: &[Input<'_>],
+        expression: &Expression<(A, B)>,
+        ids: [ProducerId; 2],
+        side: usize,
+        destination: Option<&Allocation>,
+    ) -> Result<Allocation> {
+        let resolved = self.resolve_inputs(inputs)?;
+        let inputs = input::bind(&self.gpu, &resolved)?;
+        let len = inputs[0].len;
+        let count = &resolved[0].0.count;
+
+        let mut targets = [None, None];
+        targets[side] = destination;
+
+        let left = self.allocate::<A>(
+            len,
+            count.clone(),
+            targets[0].map(Allocation::typed).transpose()?.as_ref(),
+        )?;
+        let right = self.allocate::<B>(
+            len,
+            count.clone(),
+            targets[1].map(Allocation::typed).transpose()?.as_ref(),
+        )?;
+
+        if len != 0 {
+            let kernel = expression
+                .unzip_kernel(BoundInput::signature(&inputs))
+                .compile(&self.gpu, "pleasant unzip")?;
+            let dispatch = kernel.bind_dispatch(
+                &self.gpu,
+                len,
+                &inputs,
+                &[&left.allocation, &right.allocation],
+            )?;
+
+            self.push(Commands::Compute(vec![dispatch]));
+        }
+
+        // the normal producer cache stores the requested side on return
+        let outputs = [left.allocation, right.allocation];
+        self.cache.insert(ids[1 - side], outputs[1 - side].clone());
+
+        Ok(outputs[side].clone())
+    }
+
     pub(crate) fn record<T: StorageType>(
         &mut self,
         inputs: &[Input<'_>],
@@ -178,17 +267,8 @@ impl ComputeGraphBuilder {
             && operation.is_identity()
             && matches!(inputs[0].source(), Source::Deferred(_));
 
-        let resolved = inputs
-            .iter()
-            .map(|input| Ok((self.resolve(input.source())?, input.binding())))
-            .collect::<Result<Vec<_>>>()?;
+        let resolved = self.resolve_inputs(inputs)?;
         let inputs = input::bind(&self.gpu, &resolved)?;
-        ensure!(
-            inputs
-                .iter()
-                .all(|input| Some(input.raw) != self.destination.as_ref()),
-            "a stream requires distinct input and output buffers"
-        );
 
         // a projection such as the original filter positions needs no copy
         // keep the validation above even for unused zip and lookup inputs
@@ -206,23 +286,8 @@ impl ComputeGraphBuilder {
             }
         };
 
-        let output = if let Some(output) = destination {
-            ensure!(
-                output.belongs_to(&self.gpu),
-                "buffer and stream belong to different GPU devices"
-            );
-            ensure!(
-                output.len() == expected,
-                "expected {expected} output elements, received {}",
-                output.len()
-            );
-            output.clone()
-        } else {
-            let mut output = Buffer::zeros(&self.gpu, expected)?;
-            output.allocation.count = count;
+        let output = self.allocate(expected, count, destination)?;
 
-            output
-        };
         if !output.is_empty() {
             self.push(operation.prepare(&self.gpu, &inputs, &output)?);
         }

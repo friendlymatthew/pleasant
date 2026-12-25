@@ -50,7 +50,12 @@ impl Operation<u32> for Indices {
         let inputs = [flags, BoundInput::new(&offsets)];
         let compact = wgsl::emit_indices(flags.binding).compile(gpu, "pleasant indices")?;
 
-        dispatches.push(compact.bind_dispatch(gpu, flags.len, &inputs, &[output, count])?);
+        dispatches.push(compact.bind_dispatch(
+            gpu,
+            flags.len,
+            &inputs,
+            &[&output.allocation, &count.allocation],
+        )?);
 
         Ok(Commands::Compute(dispatches))
     }

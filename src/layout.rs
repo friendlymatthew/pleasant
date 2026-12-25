@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 
 use crate::{
-    Buffer, StorageType,
+    buffer::Allocation,
     gpu::capture_errors,
     input::{BoundInput, InputBinding},
     types::Type,
@@ -49,11 +49,7 @@ impl KernelLayout {
             + self.dynamic_slots().count()
     }
 
-    fn validate<O: StorageType>(
-        &self,
-        inputs: &[BoundInput<'_>],
-        outputs: &[&Buffer<O>],
-    ) -> Result<()> {
+    fn validate(&self, inputs: &[BoundInput<'_>], outputs: &[&Allocation]) -> Result<()> {
         ensure!(
             self.inputs
                 .iter()
@@ -63,20 +59,23 @@ impl KernelLayout {
         );
 
         ensure!(
-            self.outputs.len() == outputs.len() && self.outputs.iter().all(|ty| *ty == O::TYPE),
+            self.outputs
+                .iter()
+                .copied()
+                .eq(outputs.iter().map(|output| output.ty)),
             "kernel output bindings do not match the supplied buffers"
         );
 
         Ok(())
     }
 
-    pub(crate) fn bind_group<O: StorageType>(
+    pub(crate) fn bind_group(
         &self,
         device: &wgpu::Device,
         group_layout: &wgpu::BindGroupLayout,
         len: usize,
         input: &[BoundInput<'_>],
-        outputs: &[&Buffer<O>],
+        outputs: &[&Allocation],
     ) -> Result<wgpu::BindGroup> {
         self.validate(input, outputs)?;
 
@@ -103,7 +102,7 @@ impl KernelLayout {
         let entries = input
             .iter()
             .map(|item| item.raw)
-            .chain(outputs.iter().map(|buffer| buffer.raw()))
+            .chain(outputs.iter().map(|buffer| &buffer.raw))
             .chain(params.as_ref())
             .chain(
                 self.dynamic_slots()
@@ -169,7 +168,7 @@ impl KernelLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Gpu, input::bind};
+    use crate::{Buffer, Gpu, input::bind};
 
     #[test]
     fn lookup_and_element_bindings_are_distinct() -> Result<()> {
@@ -190,8 +189,12 @@ mod tests {
         let lookup = bind(&gpu, &lookup_inputs)?;
         let zipped = bind(&gpu, &zipped_inputs)?;
 
-        layout.validate(lookup.as_ref(), &[&output])?;
-        assert!(layout.validate(zipped.as_ref(), &[&output]).is_err());
+        layout.validate(lookup.as_ref(), &[&output.allocation])?;
+        assert!(
+            layout
+                .validate(zipped.as_ref(), &[&output.allocation])
+                .is_err()
+        );
         assert_eq!(layout.lengths_binding(), None);
 
         Ok(())

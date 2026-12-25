@@ -44,15 +44,15 @@ pub trait Signed: Numeric {}
 impl Signed for i32 {}
 impl Signed for f32 {}
 
-/// A buffer element that can also be embedded as a shader literal.
+/// a buffer element that can also be embedded as a shader literal
 ///
 /// ```no_run
-/// use pleasant::{CompiledPipeline, Gpu, Monoid, Pipeline, Result, StorageType};
+/// use pleasant::{CompiledPipeline, Gpu, Monoid, Pipeline, StorageType};
 ///
 /// fn compile<T: StorageType>(
 ///     gpu: &Gpu,
 ///     monoid: impl Monoid<T>,
-/// ) -> Result<CompiledPipeline<T, T>> {
+/// ) -> anyhow::Result<CompiledPipeline<T, T>> {
 ///     Pipeline::<T>::new().reduce(monoid).compile(gpu)
 /// }
 /// ```

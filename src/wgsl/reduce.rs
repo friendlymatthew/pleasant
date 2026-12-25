@@ -1,9 +1,9 @@
 use std::fmt::Write;
 
-use super::{Transform, emit_literal, emit_type};
-use crate::{Reduction, StorageType, compiled::Kernel, reduction::ReduceConfig};
+use super::{Transform, emit_inputs, emit_literal, emit_type};
+use crate::{InputShape, Reduction, StorageType, compiled::Kernel, reduction::ReduceConfig};
 
-pub(crate) fn emit_reduce<I: StorageType, O: StorageType>(
+pub(crate) fn emit_reduce<I: InputShape, O: StorageType>(
     reduction: &Reduction<I, O>,
     transform: Option<Transform>,
     config: ReduceConfig,
@@ -15,21 +15,23 @@ pub(crate) fn emit_reduce<I: StorageType, O: StorageType>(
 
     let block_size = config.block_size();
 
-    let (input_type, transform, value) = match transform {
-        Some(function) => (I::TYPE, format!("{}\n", function.source), function.call),
-        None => (O::TYPE, String::new(), "input[i]"),
+    let (types, transform, value) = match transform {
+        Some(function) => (
+            I::TYPES,
+            format!("{}\n", function.source),
+            function.call(I::TYPES.len()),
+        ),
+        None => (O::TYPES, String::new(), "input[i]".into()),
     };
 
-    let input = emit_type(input_type);
+    let inputs = emit_inputs(types);
+    let binding = types.len();
     let output = emit_type(O::TYPE);
     let identity = emit_literal(reduction.identity().into());
     let combine = reduction.combine_wgsl();
 
     let mut source = format!(
-        r#"@group(0) @binding(0)
-var<storage, read> input: array<{input}>;
-
-@group(0) @binding(1)
+        r#"{inputs}@group(0) @binding({binding})
 var<storage, read_write> output: array<{output}>;
 
 var<workgroup> scratch: array<{output}, {workgroup_size}>;
@@ -65,7 +67,7 @@ fn main(
 
     Kernel {
         source,
-        inputs: vec![input_type],
+        inputs: types.to_vec(),
         outputs: vec![O::TYPE],
         workgroup_size,
         items_per_thread,
@@ -92,7 +94,7 @@ fn emit_tree(source: &mut String, workgroup_size: u32) {
         stride *= 2;
     }
 
-    // Lane zero writes the last pair directly. Skip padding groups in a 2D grid.
+    // lane zero writes the last pair directly. Skip padding groups in a 2D grid
     writeln!(
         source,
         r#"

@@ -10,85 +10,57 @@ use crate::{
 /// arithmetic accepts expressions and literals of the same numeric type
 ///
 /// ```
-/// # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
-/// # fn main() {
-/// # let graph = ir::Graph::new();
-/// let x = graph.input::<u32>(0);
-/// let y = graph.input::<u32>(1);
-/// let _ = (x + y) & 255;
-/// # }
+/// # use pleasant::Pipeline;
+/// let _ = Pipeline::<u32>::new().zip::<u32>().map(|(x, y)| (x + y) & 255);
 /// ```
 ///
 /// signed and unsigned inputs cannot be added
 ///
 /// ```compile_fail,E0277
-/// # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
-/// # fn main() {
-/// # let graph = ir::Graph::new();
-/// let _ = graph.input::<u32>(0) + graph.input::<i32>(1);
-/// # }
+/// # use pleasant::Pipeline;
+/// let _ = Pipeline::<u32>::new().zip::<i32>().map(|(x, y)| x + y);
 /// ```
 ///
 /// a floating-point literal cannot be added to an integer expression
 ///
 /// ```compile_fail,E0277
-/// # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
-/// # fn main() {
-/// # let graph = ir::Graph::new();
-/// let _ = graph.input::<u32>(0) + 1.0f32;
-/// # }
+/// # use pleasant::Pipeline;
+/// let _ = Pipeline::<u32>::new().map(|x| x + 1.0f32);
 /// ```
 ///
 /// bitwise operands must have matching types
 ///
 /// ```compile_fail,E0277
-/// # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
-/// # fn main() {
-/// # let graph = ir::Graph::new();
-/// let _ = graph.input::<i32>(0) | graph.input::<u32>(1);
-/// # }
+/// # use pleasant::Pipeline;
+/// let _ = Pipeline::<i32>::new().zip::<u32>().map(|(x, y)| x | y);
 /// ```
 ///
 /// boolean expressions do not support addition
 ///
 /// ```compile_fail,E0369
-/// # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
-/// # fn main() {
-/// # let graph = ir::Graph::new();
-/// let flag = graph.input::<bool>(0);
-/// let _ = flag + flag;
-/// # }
+/// # use pleasant::Pipeline;
+/// let _ = Pipeline::<bool>::new().map(|flag| flag + flag);
 /// ```
 ///
 /// floating-point expressions do not support bitwise operations
 ///
 /// ```compile_fail,E0369
-/// # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
-/// # fn main() {
-/// # let graph = ir::Graph::new();
-/// let x = graph.input::<f32>(0);
-/// let _ = x & x;
-/// # }
+/// # use pleasant::Pipeline;
+/// let _ = Pipeline::<f32>::new().map(|x| x & x);
 /// ```
 ///
 /// only supported GPU types can be used as inputs
 ///
 /// ```compile_fail,E0277
-/// # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
-/// # fn main() {
-/// # let graph = ir::Graph::new();
-/// let _ = graph.input::<u64>(0);
-/// # }
+/// # use pleasant::Pipeline;
+/// let _ = Pipeline::<u64>::new();
 /// ```
 ///
 /// shift counts must be unsigned
 ///
 /// ```compile_fail,E0277
-/// # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
-/// # fn main() {
-/// # let graph = ir::Graph::new();
-/// let _ = graph.input::<i32>(0) >> 1i32;
-/// # }
+/// # use pleasant::Pipeline;
+/// let _ = Pipeline::<i32>::new().map(|x| x >> 1i32);
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Expr<'a, T: GpuType> {
@@ -108,7 +80,7 @@ impl<'a, T: GpuType> Expr<'a, T> {
         self.id
     }
 
-    /// Wrap an existing node without adding another computation to the graph.
+    /// wrap an existing node without adding another computation to the graph
     pub(crate) fn from_id(graph: &'a Graph, id: NodeId) -> Self {
         debug_assert_eq!(graph.get_node(id).ty, T::TYPE);
         Self {
@@ -147,11 +119,8 @@ impl<'a, T: GpuType> Expr<'a, T> {
 /// unsigned expressions cannot be negated
 ///
 /// ```compile_fail,E0600
-/// # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
-/// # fn main() {
-/// # let graph = ir::Graph::new();
-/// let _ = -graph.input::<u32>(0);
-/// # }
+/// # use pleasant::Pipeline;
+/// let _ = Pipeline::<u32>::new().map(|x| -x);
 /// ```
 impl<'a, T: Signed> std::ops::Neg for Expr<'a, T> {
     type Output = Self;
@@ -186,11 +155,8 @@ impl<'a> std::ops::Not for Expr<'a, bool> {
 /// bit counts preserve the input type, including signedness, as in WGSL
 ///
 /// ```compile_fail,E0599
-/// # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
-/// # fn main() {
-/// # let graph = ir::Graph::new();
-/// let _ = graph.input::<f32>(0).count_ones();
-/// # }
+/// # use pleasant::Pipeline;
+/// let _ = Pipeline::<f32>::new().map(|x| x.count_ones());
 /// ```
 impl<'a, T: Integer> Expr<'a, T> {
     pub fn count_ones(self) -> Self {
@@ -234,11 +200,8 @@ impl<'a, T: Numeric> Expr<'a, T> {
     /// returns the smaller of two values of the same numeric type
     ///
     /// ```compile_fail,E0277
-    /// # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
-    /// # fn main() {
-    /// # let graph = ir::Graph::new();
-    /// let _ = graph.input::<f32>(0).min(1u32);
-    /// # }
+    /// # use pleasant::Pipeline;
+    /// let _ = Pipeline::<f32>::new().map(|x| x.min(1u32));
     /// ```
     pub fn min(self, rhs: impl IntoExpr<'a, T>) -> Self {
         self.binary(BinOp::Min, rhs)
@@ -287,9 +250,9 @@ impl<'a, T: GpuType + Into<Lit>> IntoExpr<'a, T> for T {
     }
 }
 
-macro_rules! binary_operator {
+macro_rules! impl_binary_operator {
     ($trait:ident, $method:ident, $bound:ident) => {
-        binary_operator!($trait, $method, $bound, T);
+        impl_binary_operator!($trait, $method, $bound, T);
     };
     ($trait:ident, $method:ident, $bound:ident, $rhs:ty) => {
         impl<'a, T: $bound, R: IntoExpr<'a, $rhs>> std::ops::$trait<R> for Expr<'a, T> {
@@ -302,19 +265,19 @@ macro_rules! binary_operator {
     };
 }
 
-binary_operator!(Add, add, Numeric);
-binary_operator!(Sub, sub, Numeric);
-binary_operator!(Mul, mul, Numeric);
-binary_operator!(Div, div, Numeric);
-binary_operator!(Rem, rem, Numeric);
+impl_binary_operator!(Add, add, Numeric);
+impl_binary_operator!(Sub, sub, Numeric);
+impl_binary_operator!(Mul, mul, Numeric);
+impl_binary_operator!(Div, div, Numeric);
+impl_binary_operator!(Rem, rem, Numeric);
 
-binary_operator!(BitAnd, bitand, Integer);
-binary_operator!(BitOr, bitor, Integer);
-binary_operator!(BitXor, bitxor, Integer);
+impl_binary_operator!(BitAnd, bitand, Integer);
+impl_binary_operator!(BitOr, bitor, Integer);
+impl_binary_operator!(BitXor, bitxor, Integer);
 
 // shift counts in WGSL are unsigned even for signed values
-binary_operator!(Shl, shl, Integer, u32);
-binary_operator!(Shr, shr, Integer, u32);
+impl_binary_operator!(Shl, shl, Integer, u32);
+impl_binary_operator!(Shr, shr, Integer, u32);
 
 #[cfg(test)]
 mod tests {

@@ -1,5 +1,5 @@
 use crate::{
-    CompiledPipeline, Gpu, Monoid, Pipeline, StorageType,
+    CompiledPipeline, Gpu, InputShape, Monoid, Pipeline, StorageType,
     compiled::{Kernel, checked_block_size},
     monoid::SymbolicMonoid,
     wgsl,
@@ -44,12 +44,12 @@ pub(crate) enum ReducePass {
 }
 
 /// a symbolic transformation followed by a reduction of its output values
-pub struct Reduction<I: StorageType, O: StorageType> {
+pub struct Reduction<I: InputShape, O: StorageType> {
     pipeline: Pipeline<I, O>,
     monoid: SymbolicMonoid<O>,
 }
 
-impl<I: StorageType, O: StorageType> Pipeline<I, O> {
+impl<I: InputShape, O: StorageType> Pipeline<I, O> {
     /// describes a reduction without compiling or submitting GPU work
     ///
     /// ```
@@ -62,7 +62,7 @@ impl<I: StorageType, O: StorageType> Pipeline<I, O> {
     /// assert!(reduction.combine_wgsl().contains("arg0 + arg1"));
     /// ```
     ///
-    /// The monoid must support the mapped output type
+    /// the monoid must support the mapped output type
     ///
     /// ```compile_fail
     /// use pleasant::{BitOr, Pipeline};
@@ -77,7 +77,7 @@ impl<I: StorageType, O: StorageType> Pipeline<I, O> {
     }
 }
 
-impl<I: StorageType, O: StorageType> Reduction<I, O> {
+impl<I: InputShape, O: StorageType> Reduction<I, O> {
     pub fn identity(&self) -> O {
         self.monoid.identity
     }
@@ -135,7 +135,7 @@ mod tests {
     use insta::assert_snapshot;
     use naga::valid::{Capabilities, ValidationFlags, Validator};
 
-    fn validated_functions<I: StorageType, O: StorageType>(reduction: &Reduction<I, O>) -> String {
+    fn validated_functions<I: InputShape, O: StorageType>(reduction: &Reduction<I, O>) -> String {
         let source = format!(
             "{}\n{}",
             reduction.transform_wgsl(),

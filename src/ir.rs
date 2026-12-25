@@ -132,7 +132,7 @@ pub struct TypedNode {
     pub node: Node,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Graph {
     nodes: RefCell<Vec<TypedNode>>,
 }

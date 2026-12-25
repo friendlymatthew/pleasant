@@ -1,29 +1,25 @@
-use super::{Transform, emit_type};
+use super::{Transform, emit_inputs, emit_type};
 use crate::{
-    StorageType,
+    InputShape, StorageType,
     compiled::{Kernel, checked_block_size},
 };
 
-/// Generates a one-dimensional map over equally sized storage buffers.
-pub(crate) fn emit_map<I: StorageType, O: StorageType>(
+/// generates a one-dimensional map over equally sized storage buffers
+pub(crate) fn emit_map<I: InputShape, O: StorageType>(
     transform: Transform,
     workgroup_size: u32,
 ) -> Kernel {
     let items_per_thread = 1;
     let block_size = checked_block_size(workgroup_size, items_per_thread);
 
-    let input = emit_type(I::TYPE);
+    let inputs = emit_inputs(I::TYPES);
     let output = emit_type(O::TYPE);
-    let Transform {
-        source: transform,
-        call,
-    } = transform;
+    let binding = I::TYPES.len();
+    let call = transform.call(binding);
+    let transform = transform.source;
 
     let source = format!(
-        r#"@group(0) @binding(0)
-var<storage, read> input: array<{input}>;
-
-@group(0) @binding(1)
+        r#"{inputs}@group(0) @binding({binding})
 var<storage, read_write> output: array<{output}>;
 
 {transform}
@@ -43,7 +39,7 @@ fn main(
 
     Kernel {
         source,
-        inputs: vec![I::TYPE],
+        inputs: I::TYPES.to_vec(),
         outputs: vec![O::TYPE],
         workgroup_size,
         items_per_thread,

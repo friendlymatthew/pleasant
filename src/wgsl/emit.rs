@@ -126,7 +126,7 @@ fn emit_body(graph: &Graph, root: NodeId) -> (String, bool) {
     (source, uses_index)
 }
 
-/// Explicit arguments are retained even when unused.
+/// explicit arguments are retained even when unused
 fn collect_arguments(graph: &Graph) -> BTreeMap<u32, Type> {
     let mut arguments = BTreeMap::new();
 
@@ -143,18 +143,52 @@ fn collect_arguments(graph: &Graph) -> BTreeMap<u32, Type> {
 
 pub(crate) struct Transform {
     pub(crate) source: String,
-    pub(super) call: &'static str,
+    uses_index: bool,
 }
 
 pub(crate) fn emit_transform(graph: &Graph, root: NodeId) -> Transform {
     let (source, uses_index) = build_function(graph, root, "transform");
-    let call = if uses_index {
-        "transform(input[i], i)"
-    } else {
-        "transform(input[i])"
-    };
 
-    Transform { source, call }
+    Transform { source, uses_index }
+}
+
+fn input_name(index: usize) -> String {
+    if index == 0 {
+        "input".into()
+    } else {
+        format!("input{index}")
+    }
+}
+
+pub(super) fn emit_inputs(types: &[Type]) -> String {
+    let mut source = String::new();
+
+    for (index, &ty) in types.iter().enumerate() {
+        writeln!(source, "@group(0) @binding({index})").unwrap();
+        writeln!(
+            source,
+            "var<storage, read> {}: array<{}>;\n",
+            input_name(index),
+            emit_type(ty)
+        )
+        .unwrap();
+    }
+
+    source
+}
+
+impl Transform {
+    pub(super) fn call(&self, count: usize) -> String {
+        let mut args = (0..count)
+            .map(|index| format!("{}[i]", input_name(index)))
+            .collect::<Vec<_>>();
+
+        if self.uses_index {
+            args.push("i".into());
+        }
+
+        format!("transform({})", args.join(", "))
+    }
 }
 
 pub(crate) fn emit_function(graph: &Graph, root: NodeId, name: &str) -> String {

@@ -2,9 +2,10 @@ use anyhow::{Context, Result, ensure};
 use std::marker::PhantomData;
 
 use crate::{
-    Buffer, ExecutionPlan, Gpu, StorageType,
+    Buffer, ExecutionPlan, Gpu, InputShape, StorageType,
     execution::{Dispatch, linear_grid},
     gpu::capture_errors,
+    input::Input,
     types::Type,
 };
 
@@ -39,26 +40,30 @@ struct CompiledKernel {
 }
 
 impl CompiledKernel {
-    fn prepare_dispatch<I: StorageType, O: StorageType>(
+    fn prepare_dispatch<O: StorageType>(
         &self,
         gpu: &Gpu,
-        input: &Buffer<I>,
+        input: &[Input<'_>],
         output: &Buffer<O>,
     ) -> Result<Dispatch> {
-        self.bind_dispatch(gpu, input.len(), input, &[output])
+        self.bind_dispatch(gpu, input[0].len, input, &[output])
     }
 
-    // Propagation runs over the output length, while its input holds only
-    // one offset per block. Local scans also bind a second writable buffer.
-    fn bind_dispatch<I: StorageType, O: StorageType>(
+    // propagation runs over the output length, while its input holds only
+    // one offset per block. Local scans also bind a second writable buffer
+    fn bind_dispatch<O: StorageType>(
         &self,
         gpu: &Gpu,
         len: usize,
-        input: &Buffer<I>,
+        input: &[Input<'_>],
         outputs: &[&Buffer<O>],
     ) -> Result<Dispatch> {
         ensure!(
-            self.kernel.inputs == [I::TYPE]
+            self.kernel
+                .inputs
+                .iter()
+                .copied()
+                .eq(input.iter().map(|input| input.ty))
                 && self.kernel.outputs.len() == outputs.len()
                 && self.kernel.outputs.iter().all(|ty| *ty == O::TYPE),
             "kernel types do not match the input and output buffers"
@@ -71,7 +76,9 @@ impl CompiledKernel {
             device.limits().max_compute_workgroups_per_dimension,
         )?;
 
-        let entries = std::iter::once(input.raw())
+        let entries = input
+            .iter()
+            .map(|item| item.raw)
             .chain(outputs.iter().map(|buffer| buffer.raw()))
             .enumerate()
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -146,12 +153,7 @@ impl<O: StorageType> CompiledOperation<O> {
         }
     }
 
-    fn prepare<I: StorageType>(
-        &self,
-        gpu: &Gpu,
-        input: &Buffer<I>,
-        output: &Buffer<O>,
-    ) -> Result<ExecutionPlan> {
+    fn prepare(&self, gpu: &Gpu, input: &[Input<'_>], output: &Buffer<O>) -> Result<ExecutionPlan> {
         match self {
             Self::Map { kernel } => prepare_map(gpu, input, output, kernel),
             Self::PrefixScan {
@@ -168,24 +170,24 @@ impl<O: StorageType> CompiledOperation<O> {
     }
 }
 
-fn prepare_map<I: StorageType, O: StorageType>(
+fn prepare_map<O: StorageType>(
     gpu: &Gpu,
-    input: &Buffer<I>,
+    input: &[Input<'_>],
     output: &Buffer<O>,
     kernel: &CompiledKernel,
 ) -> Result<ExecutionPlan> {
     let mut dispatches = Vec::new();
 
-    if !input.is_empty() {
+    if input[0].len != 0 {
         dispatches.push(kernel.prepare_dispatch(gpu, input, output)?);
     }
 
     Ok(ExecutionPlan::compute(gpu, dispatches))
 }
 
-fn prepare_prefix_scan<I: StorageType, O: StorageType>(
+fn prepare_prefix_scan<O: StorageType>(
     gpu: &Gpu,
-    input: &Buffer<I>,
+    input: &[Input<'_>],
     output: &Buffer<O>,
     initial: &CompiledKernel,
     totals: &CompiledKernel,
@@ -193,7 +195,7 @@ fn prepare_prefix_scan<I: StorageType, O: StorageType>(
 ) -> Result<ExecutionPlan> {
     let mut dispatches = Vec::new();
 
-    if !input.is_empty() {
+    if input[0].len != 0 {
         scan_level(
             gpu,
             input,
@@ -208,27 +210,27 @@ fn prepare_prefix_scan<I: StorageType, O: StorageType>(
     Ok(ExecutionPlan::compute(gpu, dispatches))
 }
 
-fn scan_level<I: StorageType, O: StorageType>(
+fn scan_level<O: StorageType>(
     gpu: &Gpu,
-    input: &Buffer<I>,
+    input: &[Input<'_>],
     output: &Buffer<O>,
     local: &CompiledKernel,
     totals: &CompiledKernel,
     propagate: &CompiledKernel,
     dispatches: &mut Vec<Dispatch>,
 ) -> Result<()> {
-    let groups = input.len().div_ceil(local.kernel.block_size() as usize);
+    let groups = input[0].len.div_ceil(local.kernel.block_size() as usize);
     let block_totals = gpu.allocate::<O>(groups)?;
 
-    dispatches.push(local.bind_dispatch(gpu, input.len(), input, &[output, &block_totals])?);
+    dispatches.push(local.bind_dispatch(gpu, input[0].len, input, &[output, &block_totals])?);
 
     if groups > 1 {
         let offsets = gpu.allocate::<O>(groups)?;
 
-        // Finish every prefix at the coarser level before reading its offsets.
+        // finish every prefix at the coarser level before reading its offsets
         scan_level(
             gpu,
-            &block_totals,
+            &[Input::new(&block_totals)],
             &offsets,
             totals,
             totals,
@@ -236,21 +238,26 @@ fn scan_level<I: StorageType, O: StorageType>(
             dispatches,
         )?;
 
-        dispatches.push(propagate.bind_dispatch(gpu, output.len(), &offsets, &[output])?);
+        dispatches.push(propagate.bind_dispatch(
+            gpu,
+            output.len(),
+            &[Input::new(&offsets)],
+            &[output],
+        )?);
     }
 
     Ok(())
 }
 
-fn prepare_reduce<I: StorageType, O: StorageType>(
+fn prepare_reduce<O: StorageType>(
     gpu: &Gpu,
-    input: &Buffer<I>,
+    input: &[Input<'_>],
     output: &Buffer<O>,
     initial: &CompiledKernel,
     partial: &CompiledKernel,
     identity: O,
 ) -> Result<ExecutionPlan> {
-    if input.is_empty() {
+    if input[0].len == 0 {
         return ExecutionPlan::copy_identity(gpu, identity, output);
     }
 
@@ -259,7 +266,7 @@ fn prepare_reduce<I: StorageType, O: StorageType>(
 
     loop {
         let (pass, len) = match &previous {
-            None => (initial, input.len()),
+            None => (initial, input[0].len),
             Some(buffer) => (partial, buffer.len()),
         };
 
@@ -275,7 +282,7 @@ fn prepare_reduce<I: StorageType, O: StorageType>(
 
         let dispatch = match &previous {
             None => pass.prepare_dispatch(gpu, input, destination)?,
-            Some(buffer) => pass.prepare_dispatch(gpu, buffer, destination)?,
+            Some(buffer) => pass.prepare_dispatch(gpu, &[Input::new(buffer)], destination)?,
         };
 
         dispatches.push(dispatch);
@@ -291,13 +298,13 @@ fn prepare_reduce<I: StorageType, O: StorageType>(
 }
 
 #[derive(Debug)]
-pub struct CompiledPipeline<I: StorageType, O: StorageType> {
+pub struct CompiledPipeline<I: InputShape, O: StorageType> {
     gpu: Gpu,
     operation: CompiledOperation<O>,
     marker: PhantomData<I>,
 }
 
-impl<I: StorageType, O: StorageType> CompiledPipeline<I, O> {
+impl<I: InputShape, O: StorageType> CompiledPipeline<I, O> {
     fn new(gpu: &Gpu, operation: CompiledOperation<O>) -> Self {
         Self {
             gpu: gpu.clone(),
@@ -358,8 +365,8 @@ impl<I: StorageType, O: StorageType> CompiledPipeline<I, O> {
     /// allocate an output buffer and submit the work. readback is explicit
     ///
     /// ```
-    /// use pleasant::{Gpu, Pipeline, Result};
-    /// fn main() -> Result<()> {
+    /// use pleasant::{Gpu, Pipeline};
+    /// fn main() -> anyhow::Result<()> {
     ///     let gpu = Gpu::new()?;
     ///     let input = gpu.upload(&[1u32, 2, 3, 4])?;
     ///
@@ -372,31 +379,34 @@ impl<I: StorageType, O: StorageType> CompiledPipeline<I, O> {
     ///     Ok(())
     /// }
     /// ```
-    pub fn run(&self, input: &Buffer<I>) -> Result<Buffer<O>> {
-        ensure!(
-            input.belongs_to(&self.gpu),
-            "input and pipeline belong to different GPU devices"
-        );
+    pub fn run(&self, input: I::Buffers<'_>) -> Result<Buffer<O>> {
+        let bindings = I::bind(&self.gpu, input)?;
+        let inputs = bindings.as_ref();
 
-        let output = self.gpu.allocate(self.operation.output_len(input.len()))?;
-
-        self.run_into(input, &output)?;
+        let output = self
+            .gpu
+            .allocate(self.operation.output_len(inputs[0].len))?;
+        self.operation.prepare(&self.gpu, inputs, &output)?.run()?;
 
         Ok(output)
     }
 
-    /// submit work into a caller provided buffer without waiting for completion
-    pub fn run_into(&self, input: &Buffer<I>, output: &Buffer<O>) -> Result<()> {
+    /// submit work to a caller-provided buffer without waiting for completion
+    pub fn run_into(&self, input: I::Buffers<'_>, output: &Buffer<O>) -> Result<()> {
         self.prepare(input, output)?.run()
     }
 
-    pub fn prepare(&self, input: &Buffer<I>, output: &Buffer<O>) -> Result<ExecutionPlan> {
+    /// bind equal-length inputs and a distinct output on the pipeline's device
+    pub fn prepare(&self, input: I::Buffers<'_>, output: &Buffer<O>) -> Result<ExecutionPlan> {
+        let bindings = I::bind(&self.gpu, input)?;
+        let inputs = bindings.as_ref();
+
         ensure!(
-            input.belongs_to(&self.gpu) && output.belongs_to(&self.gpu),
+            output.belongs_to(&self.gpu),
             "buffer and pipeline belong to different GPU devices"
         );
 
-        let expected = self.operation.output_len(input.len());
+        let expected = self.operation.output_len(inputs[0].len);
 
         ensure!(
             expected == output.len(),
@@ -405,11 +415,11 @@ impl<I: StorageType, O: StorageType> CompiledPipeline<I, O> {
         );
 
         ensure!(
-            input.raw() != output.raw(),
+            inputs.iter().all(|input| input.raw != output.raw()),
             "a pipeline requires distinct input and output buffers"
         );
 
-        self.operation.prepare(&self.gpu, input, output)
+        self.operation.prepare(&self.gpu, inputs, output)
     }
 
     pub fn wgsl(&self) -> impl ExactSizeIterator<Item = &str> {
@@ -520,7 +530,7 @@ mod tests {
         let output = gpu.allocate::<u32>(1)?;
         let plan = compiled.prepare(&input, &output)?;
 
-        // The initial pass consumes 16 inputs per group, then each group reduces four.
+        // the initial pass consumes 16 inputs per group, then each group reduces four
         // 65 -> 5 -> 2 -> 1
         assert_eq!(plan.dispatch_count(), 3);
 

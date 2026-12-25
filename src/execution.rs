@@ -83,7 +83,7 @@ impl ExecutionPlan {
         }
     }
 
-    /// Submit the recorded operations without a CPU wait or readback.
+    /// submit the recorded operations without a CPU wait or readback
     pub fn run(&self) -> Result<()> {
         if matches!(&self.commands, Commands::Compute(dispatches) if dispatches.is_empty()) {
             return Ok(());
@@ -107,7 +107,7 @@ pub(crate) fn linear_grid(len: usize, block_size: u32, limit: u32) -> Result<[u3
 
     let cols = groups.div_ceil(rows);
 
-    // Even padded lanes must fit the shader's u32 index without wrapping.
+    // even padded lanes must fit the shader's u32 index without wrapping
     let padded_groups = u64::from(cols) * u64::from(rows);
 
     ensure!(

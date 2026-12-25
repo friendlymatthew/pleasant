@@ -1,21 +1,25 @@
-use super::{Transform, emit_literal, emit_type};
-use crate::{StorageType, compiled::Kernel, monoid::SymbolicMonoid, prefix_scan::PrefixScanKind};
+use super::{Transform, emit_inputs, emit_literal, emit_type};
+use crate::{
+    InputShape, StorageType, compiled::Kernel, monoid::SymbolicMonoid, prefix_scan::PrefixScanKind,
+};
 
 const WIDTH: u32 = 256;
 
-pub(crate) fn emit_prefix_scan<I: StorageType, O: StorageType>(
+pub(crate) fn emit_prefix_scan<I: InputShape, O: StorageType>(
     monoid: &SymbolicMonoid<O>,
     kind: PrefixScanKind,
     transform: Option<Transform>,
 ) -> Kernel {
-    let input = emit_type(I::TYPE);
+    let inputs = emit_inputs(I::TYPES);
+    let binding = I::TYPES.len();
+    let totals_binding = binding + 1;
     let output = emit_type(O::TYPE);
     let identity = emit_literal(monoid.identity.into());
     let combine = monoid.combine_wgsl();
 
     let (transform, value) = match transform {
-        Some(function) => (format!("{}\n", function.source), function.call),
-        None => (String::new(), "input[i]"),
+        Some(function) => (format!("{}\n", function.source), function.call(binding)),
+        None => (String::new(), "input[i]".into()),
     };
 
     let store = match kind {
@@ -29,15 +33,12 @@ pub(crate) fn emit_prefix_scan<I: StorageType, O: StorageType>(
         }
     };
 
-    // Brent–Kung builds inclusive prefixes in shared memory
+    // the Brent–Kung algorithm builds inclusive prefixes in shared memory
     let source = format!(
-        r#"@group(0) @binding(0)
-var<storage, read> input: array<{input}>;
-
-@group(0) @binding(1)
+        r#"{inputs}@group(0) @binding({binding})
 var<storage, read_write> output: array<{output}>;
 
-@group(0) @binding(2)
+@group(0) @binding({totals_binding})
 var<storage, read_write> totals: array<{output}>;
 
 const WIDTH = {WIDTH}u;
@@ -94,7 +95,7 @@ fn main(
 
     Kernel {
         source,
-        inputs: vec![I::TYPE],
+        inputs: I::TYPES.to_vec(),
         outputs: vec![O::TYPE, O::TYPE],
         workgroup_size: WIDTH,
         items_per_thread: 1,

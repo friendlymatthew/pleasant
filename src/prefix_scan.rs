@@ -1,4 +1,6 @@
-use crate::{CompiledPipeline, Gpu, Monoid, Pipeline, StorageType, monoid::SymbolicMonoid, wgsl};
+use crate::{
+    CompiledPipeline, Gpu, InputShape, Monoid, Pipeline, StorageType, monoid::SymbolicMonoid, wgsl,
+};
 use anyhow::Result;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7,19 +9,19 @@ pub(crate) enum PrefixScanKind {
     Exclusive,
 }
 
-pub struct PrefixScan<I: StorageType, O: StorageType> {
+pub struct PrefixScan<I: InputShape, O: StorageType> {
     pipeline: Pipeline<I, O>,
     monoid: SymbolicMonoid<O>,
     kind: PrefixScanKind,
 }
 
-impl<I: StorageType, O: StorageType> Pipeline<I, O> {
+impl<I: InputShape, O: StorageType> Pipeline<I, O> {
     /// includes the current element in each prefix
     ///
     /// ```
-    /// use pleasant::{Gpu, Pipeline, Result, Sum};
+    /// use pleasant::{Gpu, Pipeline, Sum};
     ///
-    /// # fn main() -> Result<()> {
+    /// # fn main() -> anyhow::Result<()> {
     /// let gpu = Gpu::new()?;
     /// let input = gpu.upload(&[1u32, 2, 3, 4])?;
     /// let scan = Pipeline::<u32>::new().inclusive_prefix_scan(Sum).compile(&gpu)?;
@@ -35,9 +37,9 @@ impl<I: StorageType, O: StorageType> Pipeline<I, O> {
     /// combines only the elements preceding each position, starting with the identity
     ///
     /// ```
-    /// use pleasant::{Gpu, Pipeline, Result, Sum};
+    /// use pleasant::{Gpu, Pipeline, Sum};
     ///
-    /// # fn main() -> Result<()> {
+    /// # fn main() -> anyhow::Result<()> {
     /// let gpu = Gpu::new()?;
     /// let input = gpu.upload(&[1u32, 2, 3, 4])?;
     /// let scan = Pipeline::<u32>::new()
@@ -67,7 +69,7 @@ impl<I: StorageType, O: StorageType> Pipeline<I, O> {
     }
 }
 
-impl<I: StorageType, O: StorageType> PrefixScan<I, O> {
+impl<I: InputShape, O: StorageType> PrefixScan<I, O> {
     pub fn identity(&self) -> O {
         self.monoid.identity
     }
@@ -223,8 +225,8 @@ mod tests {
         Ok(())
     }
 
-    // Pack the affine function x -> ax + b (mod 256) into two bytes.
-    // Compose the earlier function first. Reversing operands changes b.
+    // pack the affine function x -> ax + b (mod 256) into two bytes
+    // compose the earlier function first. Reversing operands changes b
     struct Compose;
 
     impl Monoid<u32> for Compose {

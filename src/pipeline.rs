@@ -2,21 +2,22 @@ use anyhow::Result;
 use std::{marker::PhantomData, rc::Rc};
 
 use crate::{
-    CompiledPipeline, Gpu,
+    CompiledPipeline, Gpu, InputShape,
     compiled::Kernel,
+    input::AppendInput,
     ir::Graph,
     shape::{IntoShape, Shape},
     types::{GpuType, StorageType},
     wgsl,
 };
 
-pub struct Pipeline<I: GpuType, O: Shape = I> {
+pub struct Pipeline<I: Shape, O: Shape = I> {
     graph: Rc<Graph>,
     roots: O::Ids,
     marker: PhantomData<I>,
 }
 
-impl<I: GpuType, O: Shape> Clone for Pipeline<I, O>
+impl<I: Shape, O: Shape> Clone for Pipeline<I, O>
 where
     O::Ids: Clone,
 {
@@ -47,14 +48,59 @@ impl<I: GpuType> Pipeline<I> {
     }
 }
 
-impl<I: GpuType, O: Shape> Pipeline<I, O> {
+impl<I: Shape, O: Shape> Pipeline<I, O> {
+    /// pairs the current value with the next input buffer's element
+    /// supply all buffers in order, on the same GPU and with equal lengths
+    /// chaining zips nests the values but keeps the buffer tuple flat
+    ///
+    /// ```
+    /// use pleasant::{Gpu, Pipeline};
+    ///
+    /// # fn main() -> anyhow::Result<()> {
+    /// let gpu = Gpu::new()?;
+    /// let a = gpu.upload(&[1u32, 2, 3])?;
+    /// let b = gpu.upload(&[4u32, 5, 6])?;
+    ///
+    /// let add = Pipeline::<u32>::new()
+    ///     .zip::<u32>()
+    ///     .map(|(x, y)| x + y)
+    ///     .compile(&gpu)?;
+    ///
+    /// assert_eq!(add.run((&a, &b))?.readback()?, [5, 7, 9]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use pleasant::{Buffer, CompiledPipeline};
+    /// fn wrong_order(p: &CompiledPipeline<(u32, f32), f32>, x: &Buffer<u32>, y: &Buffer<f32>) {
+    ///     let _ = p.run((y, x));
+    /// }
+    /// ```
+    pub fn zip<T: StorageType>(&self) -> Pipeline<I::Appended, (O, T)>
+    where
+        I: AppendInput<T>,
+        O::Ids: Clone,
+    {
+        // adding an argument changes the function signature. Fork here so
+        // sibling pipelines may use the same argument slot for different types
+        let graph = Rc::new(self.graph.as_ref().clone());
+        let rhs = graph.input::<T>(I::TYPES.len() as u32).id();
+
+        Pipeline {
+            graph,
+            roots: (self.roots.clone(), rhs),
+            marker: PhantomData,
+        }
+    }
+
     /// pairs each value with its zero-based input position as a symbolic `u32`
     /// note: the index is computed in the kernel and needs no extra buffer
     ///
     /// ```
-    /// use pleasant::{Gpu, Pipeline, Result};
+    /// use pleasant::{Gpu, Pipeline};
     ///
-    /// # fn main() -> Result<()> {
+    /// # fn main() -> anyhow::Result<()> {
     /// let gpu = Gpu::new()?;
     /// let input = gpu.upload(&[10u32, 20, 30])?;
     /// let pipeline = Pipeline::<u32>::new()
@@ -79,8 +125,8 @@ impl<I: GpuType, O: Shape> Pipeline<I, O> {
         }
     }
 
-    /// Runs the closure once. The result shares the graph and owns its roots,
-    /// so the original pipeline can be reused or dropped.
+    /// runs the closure once. The result shares the graph and owns its roots,
+    /// so the original pipeline can be reused or dropped
     ///
     /// ```
     /// use pleasant::Pipeline;
@@ -103,8 +149,8 @@ impl<I: GpuType, O: Shape> Pipeline<I, O> {
     }
 }
 
-impl<I: GpuType, O: GpuType> Pipeline<I, O> {
-    /// Emits a single scalar function after all intermediate shapes are consumed.
+impl<I: Shape, O: GpuType> Pipeline<I, O> {
+    /// emits a single scalar function after all intermediate shapes are consumed
     pub fn function_wgsl(&self) -> String {
         self.transform().source
     }
@@ -114,7 +160,7 @@ impl<I: GpuType, O: GpuType> Pipeline<I, O> {
     }
 }
 
-impl<I: StorageType, O: StorageType> Pipeline<I, O> {
+impl<I: InputShape, O: StorageType> Pipeline<I, O> {
     pub(crate) fn kernel(&self) -> Kernel {
         wgsl::emit_map::<I, O>(self.transform(), 256)
     }
@@ -123,8 +169,8 @@ impl<I: StorageType, O: StorageType> Pipeline<I, O> {
     /// the returned pipeline owns its kernels independently of this graph
     ///
     /// ```no_run
-    /// use pleasant::{Gpu, Pipeline, Result};
-    /// # fn main() -> Result<()> {
+    /// use pleasant::{Gpu, Pipeline};
+    /// # fn main() -> anyhow::Result<()> {
     /// let gpu = Gpu::new()?;
     /// let compiled = Pipeline::<u32>::new().map(|x| x * 2).compile(&gpu)?;
     /// assert_eq!(compiled.wgsl().len(), 1);
@@ -135,8 +181,8 @@ impl<I: StorageType, O: StorageType> Pipeline<I, O> {
         CompiledPipeline::compile_map(gpu, self.kernel())
     }
 
-    /// emites a complete compute shader for a one-dimensional map
-    /// bind equally sized input and output arrays at group 0, bindings 0 and 1
+    /// emits a complete one-dimensional map. Bind the input buffers in order
+    /// followed by the output, starting at group 0, binding 0
     /// note: bools can be used internally, but cannot be stored directly
     ///
     /// ```compile_fail,E0599
@@ -170,17 +216,17 @@ mod tests {
         module
     }
 
-    fn validated_shader<I: GpuType, O: GpuType>(pipeline: &Pipeline<I, O>) -> String {
+    fn validated_shader<I: Shape, O: GpuType>(pipeline: &Pipeline<I, O>) -> String {
         let source = pipeline.function_wgsl();
         validate(&source);
 
         source
     }
 
-    fn validated_kernel<I: StorageType, O: StorageType>(pipeline: &Pipeline<I, O>) -> String {
+    fn validated_kernel<I: InputShape, O: StorageType>(pipeline: &Pipeline<I, O>) -> String {
         let kernel = pipeline.kernel();
 
-        assert_eq!(kernel.inputs, [I::TYPE]);
+        assert_eq!(kernel.inputs, I::TYPES);
         assert_eq!(kernel.outputs, [O::TYPE]);
 
         let source = pipeline.wgsl();
@@ -203,9 +249,68 @@ mod tests {
             })
             .collect();
 
-        assert_eq!(bindings, [(0, 0), (0, 1)]);
+        assert_eq!(
+            bindings,
+            (0..=I::TYPES.len() as u32)
+                .map(|i| (0, i))
+                .collect::<Vec<_>>()
+        );
 
         source
+    }
+
+    #[test]
+    fn zip_preserves_argument_order_and_index() {
+        let pipeline = Pipeline::<u32>::new()
+            .map(|x| x + 1)
+            .zip::<i32>()
+            .enumerate()
+            .map(|(i, (x, y))| y.lt(0).select(i, x));
+
+        assert_snapshot!(validated_kernel(&pipeline), @"
+        @group(0) @binding(0)
+        var<storage, read> input: array<u32>;
+
+        @group(0) @binding(1)
+        var<storage, read> input1: array<i32>;
+
+        @group(0) @binding(2)
+        var<storage, read_write> output: array<u32>;
+
+        fn transform(arg0: u32, arg1: i32, index: u32) -> u32 {
+            let v2 = arg0 + 1u;
+            let v6 = arg1 < 0i;
+            let v7 = select(v2, index, v6);
+            return v7;
+        }
+
+        @compute @workgroup_size(256)
+        fn main(
+            @builtin(workgroup_id) group: vec3<u32>,
+            @builtin(num_workgroups) grid: vec3<u32>,
+            @builtin(local_invocation_index) lane: u32,
+        ) {
+            let i = (group.y * grid.x + group.x) * 256u + lane;
+            if i < arrayLength(&input) {
+                output[i] = transform(input[i], input1[i], i);
+            }
+        }
+        ");
+    }
+
+    #[test]
+    fn zip_keeps_branch_signatures_independent() {
+        let base = Pipeline::<u32>::new().map(|x| x * 2);
+        let original = base.wgsl();
+
+        let signed = base.zip::<i32>().map(|(_, y)| y);
+        let float = base.zip::<f32>().map(|(x, y)| x.eq(0).select(y, 0.0f32));
+        let ignored = base.zip::<u32>().map(|(x, _)| x);
+
+        assert_eq!(base.wgsl(), original);
+        assert!(validated_kernel(&signed).contains("arg1: i32"));
+        assert!(validated_kernel(&float).contains("arg1: f32"));
+        assert!(validated_kernel(&ignored).contains("transform(input[i], input1[i])"));
     }
 
     #[test]

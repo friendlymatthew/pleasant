@@ -2,10 +2,10 @@ use anyhow::Result;
 use std::{marker::PhantomData, rc::Rc};
 
 use crate::{
-    CompiledPipeline, Gpu, InputShape,
+    Buffer, CompiledPipeline, Expr, Gpu, InputShape,
     compiled::Kernel,
     input::AppendInput,
-    ir::Graph,
+    ir::{Graph, Node},
     shape::{IntoShape, Shape},
     types::{GpuType, StorageType},
     wgsl,
@@ -94,6 +94,61 @@ impl<I: Shape, O: Shape> Pipeline<I, O> {
         }
     }
 
+    /// bind a nonempty read-only lookup buffer alongside the current value
+    ///
+    /// supply buffers in binding order at execution time. the first input controls
+    /// the output length and zipped inputs must still match that first length
+    ///
+    /// ```
+    /// use pleasant::{Gpu, Pipeline};
+    ///
+    /// # fn main() -> anyhow::Result<()> {
+    /// let gpu = Gpu::new()?;
+    /// let indices = gpu.upload(&[2u32, 0, 2, u32::MAX])?;
+    /// let values = gpu.upload(&[10.0f32, 20.0, 30.0])?;
+    ///
+    /// let gather = Pipeline::<u32>::new()
+    ///     .with_buffer::<f32>()
+    ///     .map(|(i, values)| values.get(i).unwrap_or(-1.0))
+    ///     .compile(&gpu)?;
+    ///
+    /// let output = gather.run((&indices, &values))?;
+    /// assert_eq!(output.readback()?, [30.0, 10.0, 30.0, -1.0]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use pleasant::Pipeline;
+    /// let _ = Pipeline::<i32>::new().with_buffer::<u32>().map(|(i, b)| b.get(i).unwrap_or(0));
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use pleasant::Pipeline;
+    /// let _ = Pipeline::<u32>::new().with_buffer::<f32>().map(|(i, b)| b.get(i).unwrap_or(0u32));
+    /// ```
+    pub fn with_buffer<T: StorageType>(&self) -> Pipeline<I::Appended, (O, Buffer<T>)>
+    where
+        I: AppendInput<Buffer<T>>,
+        O::Ids: Clone,
+    {
+        let graph = Rc::new(self.graph.as_ref().clone());
+        let length = Expr::<u32>::new(
+            &graph,
+            Node::BufferLength {
+                binding: I::TYPES.len() as u32,
+                element: T::TYPE,
+            },
+        )
+        .id();
+
+        Pipeline {
+            graph,
+            roots: (self.roots.clone(), length),
+            marker: PhantomData,
+        }
+    }
+
     /// pairs each value with its zero-based input position as a symbolic `u32`
     /// note: the index is computed in the kernel and needs no extra buffer
     ///
@@ -150,9 +205,10 @@ impl<I: Shape, O: Shape> Pipeline<I, O> {
 }
 
 impl<I: Shape, O: GpuType> Pipeline<I, O> {
-    /// emits a single scalar function after all intermediate shapes are consumed
+    /// emits the scalar function and any read-only lookup declarations
+    /// each lookup argument supplies its logical length in elements
     pub fn function_wgsl(&self) -> String {
-        self.transform().source
+        self.transform().standalone()
     }
 
     pub(crate) fn transform(&self) -> wgsl::Transform {
@@ -162,11 +218,7 @@ impl<I: Shape, O: GpuType> Pipeline<I, O> {
 
 impl<I: InputShape, O: StorageType> Pipeline<I, O> {
     pub(crate) fn is_identity(&self) -> bool {
-        I::TYPES.len() == 1
-            && matches!(
-                self.graph.get_node(self.roots).node,
-                crate::ir::Node::Arg(0)
-            )
+        I::TYPES.len() == 1 && matches!(self.graph.get_node(self.roots).node, Node::Arg(0))
     }
 
     pub(crate) fn kernel(&self) -> Kernel {
@@ -265,6 +317,52 @@ mod tests {
         );
 
         source
+    }
+
+    #[test]
+    fn lookup_bindings_are_independent_and_guarded() {
+        let base = Pipeline::<u32>::new();
+        let lookup = base
+            .with_buffer::<i32>()
+            .map(|(i, b)| b.get(i).unwrap_or(-7));
+        let zipped = base.zip::<f32>().map(|(_, x)| x);
+
+        validate(&lookup.function_wgsl());
+        validated_kernel(&base);
+        validated_kernel(&zipped);
+
+        let source = lookup.wgsl();
+        validate(&source);
+        assert_snapshot!(source, @"
+        @group(0) @binding(0)
+        var<storage, read> input: array<u32>;
+
+        @group(0) @binding(1)
+        var<storage, read> input1: array<i32>;
+
+        @group(0) @binding(2)
+        var<storage, read_write> output: array<i32>;
+
+        fn transform(arg0: u32, arg1: u32) -> i32 {
+            var v3 = (-7i);
+            if arg0 < arg1 {
+                v3 = input1[arg0];
+            }
+            return v3;
+        }
+
+        @compute @workgroup_size(256)
+        fn main(
+            @builtin(workgroup_id) group: vec3<u32>,
+            @builtin(num_workgroups) grid: vec3<u32>,
+            @builtin(local_invocation_index) lane: u32,
+        ) {
+            let i = (group.y * grid.x + group.x) * 256u + lane;
+            if i < arrayLength(&input) {
+                output[i] = transform(input[i], arrayLength(&input1));
+            }
+        }
+        ");
     }
 
     #[test]

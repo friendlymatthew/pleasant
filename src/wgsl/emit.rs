@@ -33,7 +33,7 @@ pub(super) fn emit_literal(literal: Lit) -> String {
 
 fn emit_operand(graph: &Graph, id: NodeId) -> String {
     match graph.get_node(id).node {
-        Node::Arg(index) => format!("arg{index}"),
+        Node::Arg(index) | Node::BufferLength { binding: index, .. } => format!("arg{index}"),
         Node::Index => "index".into(),
         Node::Lit(literal) => emit_literal(literal),
         _ => format!("v{}", id.index()),
@@ -83,7 +83,8 @@ fn emit_node(graph: &Graph, node: Node) -> Option<String> {
     let operand = |id| emit_operand(graph, id);
 
     match node {
-        Node::Arg(_) | Node::Index | Node::Lit(_) => None,
+        Node::Arg(_) | Node::BufferLength { .. } | Node::Index | Node::Lit(_) => None,
+        Node::Load { .. } => unreachable!("loads require a guarded statement"),
         Node::Unary { op, arg } => Some(emit_unary(op, &operand(arg))),
         Node::Binary { op, lhs, rhs } => Some(emit_binary(op, &operand(lhs), &operand(rhs))),
         Node::Select {
@@ -116,7 +117,26 @@ fn emit_body(graph: &Graph, root: NodeId) -> (String, bool) {
             uses_index = true;
         }
 
-        if let Some(expression) = emit_node(graph, node.node) {
+        if let Node::Load {
+            length,
+            index,
+            fallback,
+        } = node.node
+        {
+            let Node::BufferLength { binding, .. } = graph.get_node(length).node else {
+                unreachable!("a load must reference a buffer length")
+            };
+            let dst = id.index();
+            let input = input_name(binding as usize);
+            let index = emit_operand(graph, index);
+            let fallback = emit_operand(graph, fallback);
+
+            // select evaluates both operands, so guard the actual storage read
+            writeln!(source, "    var v{dst} = {fallback};").unwrap();
+            writeln!(source, "    if {index} < arg{binding} {{").unwrap();
+            writeln!(source, "        v{dst} = {input}[{index}];").unwrap();
+            writeln!(source, "    }}").unwrap();
+        } else if let Some(expression) = emit_node(graph, node.node) {
             writeln!(source, "    let v{} = {expression};", id.index()).unwrap();
         }
     }
@@ -131,7 +151,7 @@ fn collect_arguments(graph: &Graph) -> BTreeMap<u32, Type> {
     let mut arguments = BTreeMap::new();
 
     for (_, node) in graph.iter() {
-        if let Node::Arg(index) = node.node
+        if let Node::Arg(index) | Node::BufferLength { binding: index, .. } = node.node
             && let Some(previous) = arguments.insert(index, node.ty)
         {
             assert_eq!(previous, node.ty, "conflicting types for arg{index}");
@@ -144,12 +164,25 @@ fn collect_arguments(graph: &Graph) -> BTreeMap<u32, Type> {
 pub(crate) struct Transform {
     pub(crate) source: String,
     uses_index: bool,
+    buffers: BTreeMap<u32, Type>,
 }
 
 pub(crate) fn emit_transform(graph: &Graph, root: NodeId) -> Transform {
     let (source, uses_index) = build_function(graph, root, "transform");
 
-    Transform { source, uses_index }
+    let buffers = graph
+        .iter()
+        .filter_map(|(_, node)| match node.node {
+            Node::BufferLength { binding, element } => Some((binding, element)),
+            _ => None,
+        })
+        .collect();
+
+    Transform {
+        source,
+        uses_index,
+        buffers,
+    }
 }
 
 fn input_name(index: usize) -> String {
@@ -178,9 +211,35 @@ pub(super) fn emit_inputs(types: &[Type]) -> String {
 }
 
 impl Transform {
+    pub(crate) fn standalone(self) -> String {
+        if self.buffers.is_empty() {
+            return self.source;
+        }
+
+        let mut source = String::new();
+        for (binding, ty) in self.buffers {
+            writeln!(source, "@group(0) @binding({binding})").unwrap();
+            writeln!(
+                source,
+                "var<storage, read> input{binding}: array<{}>;\n",
+                emit_type(ty)
+            )
+            .unwrap();
+        }
+        source.push_str(&self.source);
+        source
+    }
+
     pub(super) fn call(&self, count: usize) -> String {
         let mut args = (0..count)
-            .map(|index| format!("{}[i]", input_name(index)))
+            .map(|index| {
+                let name = input_name(index);
+                if self.buffers.contains_key(&(index as u32)) {
+                    format!("arrayLength(&{name})")
+                } else {
+                    format!("{name}[i]")
+                }
+            })
             .collect::<Vec<_>>();
 
         if self.uses_index {

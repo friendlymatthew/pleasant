@@ -1,6 +1,7 @@
 #![allow(clippy::nursery)]
 
 mod buffer;
+mod buffer_expr;
 mod compiled;
 mod execution;
 mod expr;
@@ -17,6 +18,7 @@ mod types;
 mod wgsl;
 
 pub use buffer::Buffer;
+pub use buffer_expr::{BufferExpr, OptionExpr};
 pub use compiled::CompiledPipeline;
 pub use execution::ExecutionPlan;
 pub use expr::Expr;

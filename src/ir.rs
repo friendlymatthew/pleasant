@@ -85,6 +85,15 @@ pub enum UnOp {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Node {
     Arg(u32),
+    BufferLength {
+        binding: u32,
+        element: Type,
+    },
+    Load {
+        length: NodeId,
+        index: NodeId,
+        fallback: NodeId,
+    },
     Index,
     Lit(Lit),
     Unary {
@@ -107,7 +116,16 @@ impl Node {
     /// visits operands in argument order, including repeated uses of the same node
     pub fn for_each_operand(self, mut visit: impl FnMut(NodeId)) {
         match self {
-            Self::Arg(_) | Self::Index | Self::Lit(_) => {}
+            Self::Arg(_) | Self::BufferLength { .. } | Self::Index | Self::Lit(_) => {}
+            Self::Load {
+                length,
+                index,
+                fallback,
+            } => {
+                visit(length);
+                visit(index);
+                visit(fallback);
+            }
             Self::Unary { arg, .. } => visit(arg),
             Self::Binary { lhs, rhs, .. } => {
                 visit(lhs);

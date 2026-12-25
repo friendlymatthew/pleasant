@@ -45,7 +45,7 @@ pub(crate) enum ReducePass {
 
 /// a symbolic transformation followed by a reduction of its output values
 pub struct Reduction<I: InputShape, O: StorageType> {
-    pipeline: Pipeline<I, O>,
+    pub(crate) pipeline: Pipeline<I, O>,
     monoid: SymbolicMonoid<O>,
 }
 

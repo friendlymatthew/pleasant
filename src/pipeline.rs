@@ -161,6 +161,14 @@ impl<I: Shape, O: GpuType> Pipeline<I, O> {
 }
 
 impl<I: InputShape, O: StorageType> Pipeline<I, O> {
+    pub(crate) fn is_identity(&self) -> bool {
+        I::TYPES.len() == 1
+            && matches!(
+                self.graph.get_node(self.roots).node,
+                crate::ir::Node::Arg(0)
+            )
+    }
+
     pub(crate) fn kernel(&self) -> Kernel {
         wgsl::emit_map::<I, O>(self.transform(), 256)
     }

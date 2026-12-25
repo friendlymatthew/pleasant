@@ -20,6 +20,7 @@ pub trait AppendInput<T: StorageType>: InputShape {
 }
 
 /// a borrowed binding after checking device ownership
+#[derive(Clone, Copy)]
 pub struct Input<'a> {
     pub(crate) raw: &'a wgpu::Buffer,
     pub(crate) ty: Type,

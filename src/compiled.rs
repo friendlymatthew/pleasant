@@ -130,6 +130,11 @@ impl CompiledKernel {
 
 #[derive(Debug)]
 enum CompiledOperation<O> {
+    FindPrevious {
+        transform: Option<CompiledKernel>,
+        summarize: CompiledKernel,
+        search: CompiledKernel,
+    },
     Map {
         kernel: CompiledKernel,
     },
@@ -148,13 +153,27 @@ enum CompiledOperation<O> {
 impl<O: StorageType> CompiledOperation<O> {
     fn output_len(&self, input_len: usize) -> usize {
         match self {
-            Self::Map { .. } | Self::PrefixScan { .. } => input_len,
+            Self::Map { .. } | Self::FindPrevious { .. } | Self::PrefixScan { .. } => input_len,
             Self::Reduce { .. } => 1,
         }
     }
 
     fn prepare(&self, gpu: &Gpu, input: &[Input<'_>], output: &Buffer<O>) -> Result<ExecutionPlan> {
         match self {
+            Self::FindPrevious {
+                transform,
+                summarize,
+                search,
+            } => {
+                let prepare = match summarize.kernel.inputs[0] {
+                    Type::I32 => prepare_find_previous::<i32, O>,
+                    Type::U32 => prepare_find_previous::<u32, O>,
+                    Type::F32 => prepare_find_previous::<f32, O>,
+                    Type::Bool => unreachable!("booleans cannot be stored"),
+                };
+
+                prepare(gpu, input, output, transform.as_ref(), summarize, search)
+            }
             Self::Map { kernel } => prepare_map(gpu, input, output, kernel),
             Self::PrefixScan {
                 initial,
@@ -168,6 +187,49 @@ impl<O: StorageType> CompiledOperation<O> {
             } => prepare_reduce(gpu, input, output, initial, partial, *identity),
         }
     }
+}
+
+fn prepare_find_previous<T: StorageType, O: StorageType>(
+    gpu: &Gpu,
+    input: &[Input<'_>],
+    output: &Buffer<O>,
+    transform: Option<&CompiledKernel>,
+    summarize: &CompiledKernel,
+    search: &CompiledKernel,
+) -> Result<ExecutionPlan> {
+    let mut dispatches = Vec::new();
+    let mut len = input[0].len;
+
+    if len == 0 {
+        return Ok(ExecutionPlan::compute(gpu, dispatches));
+    }
+
+    let mapped;
+    let values = if let Some(transform) = transform {
+        mapped = gpu.allocate::<T>(len)?;
+        dispatches.push(transform.prepare_dispatch(gpu, input, &mapped)?);
+        Input::new(&mapped)
+    } else {
+        input[0]
+    };
+
+    // the top level fits in one block and never needs a summary of its own
+    let width = summarize.kernel.block_size() as usize;
+    let mut levels = Vec::new();
+    while len > width {
+        len = len.div_ceil(width);
+        levels.push(gpu.allocate::<T>(len)?);
+    }
+
+    // the shader has a fixed layout, so unused levels reuse the first read binding
+    let mut bindings = [values; crate::find_previous::LEVELS];
+    for (level, summaries) in levels.iter().enumerate() {
+        dispatches.push(summarize.prepare_dispatch(gpu, &[bindings[level]], summaries)?);
+        bindings[level + 1] = Input::new(summaries);
+    }
+
+    dispatches.push(search.prepare_dispatch(gpu, &bindings, output)?);
+    Ok(ExecutionPlan::compute(gpu, dispatches))
 }
 
 fn prepare_map<O: StorageType>(
@@ -319,6 +381,24 @@ impl<I: InputShape, O: StorageType> CompiledPipeline<I, O> {
         Ok(Self::new(gpu, CompiledOperation::Map { kernel }))
     }
 
+    pub(crate) fn compile_find_previous(
+        gpu: &Gpu,
+        transform: Option<Kernel>,
+        summarize: Kernel,
+        search: Kernel,
+    ) -> Result<Self> {
+        let device = gpu.device();
+        let operation = CompiledOperation::FindPrevious {
+            transform: transform
+                .map(|kernel| CompiledKernel::compile(device, kernel, "pleasant search transform"))
+                .transpose()?,
+            summarize: CompiledKernel::compile(device, summarize, "pleasant search summaries")?,
+            search: CompiledKernel::compile(device, search, "pleasant find previous")?,
+        };
+
+        Ok(Self::new(gpu, operation))
+    }
+
     pub(crate) fn compile_prefix_scan(
         gpu: &Gpu,
         initial: Kernel,
@@ -425,6 +505,11 @@ impl<I: InputShape, O: StorageType> CompiledPipeline<I, O> {
     pub fn wgsl(&self) -> impl ExactSizeIterator<Item = &str> {
         let kernels = match &self.operation {
             CompiledOperation::Map { kernel } => vec![kernel],
+            CompiledOperation::FindPrevious {
+                transform,
+                summarize,
+                search,
+            } => transform.iter().chain([summarize, search]).collect(),
             CompiledOperation::PrefixScan {
                 initial,
                 totals,

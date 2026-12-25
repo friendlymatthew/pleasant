@@ -175,7 +175,7 @@ mod tests {
             let output = gpu.allocate(len)?;
 
             for (compiled, include) in [(&inclusive, true), (&exclusive, false)] {
-                let plan = compiled.prepare(&input, &output)?;
+                let plan = compiled.prepare_into(&input, &output)?;
 
                 assert_eq!(plan.dispatch_count(), passes, "length {len}");
 
@@ -291,11 +291,11 @@ mod tests {
         let scan = pipeline
             .exclusive_prefix_scan(Sum)
             .compile(&gpu)?
-            .prepare(&input, &output)?;
+            .prepare_into(&input, &output)?;
         let sum = pipeline
             .reduce(Sum)
             .compile(&gpu)?
-            .prepare(&output, &result)?;
+            .prepare_into(&output, &result)?;
 
         scan.run()?;
 
@@ -334,8 +334,8 @@ mod tests {
         assert!(actual[1..=256].iter().all(|&x| x == 2.0));
         assert_eq!(&actual[257..], &[6.0, 6.0]);
 
-        assert!(compiled.prepare(&input, &input).is_err());
-        assert!(compiled.prepare(&input, &gpu.allocate(1)?).is_err());
+        assert!(compiled.prepare_into(&input, &input).is_err());
+        assert!(compiled.prepare_into(&input, &gpu.allocate(1)?).is_err());
 
         Ok(())
     }

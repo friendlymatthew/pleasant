@@ -19,7 +19,7 @@ impl Dispatch {
 }
 
 #[derive(Debug)]
-enum Commands {
+pub(crate) enum Commands {
     Compute(Vec<Dispatch>),
     CopyIdentity {
         source: wgpu::Buffer,
@@ -27,20 +27,9 @@ enum Commands {
     },
 }
 
-/// reusable gpu work with fixed buffer bindings. note: the bind groups retain
-/// intermediate buffers, so running the plan again only requires updating the input
-#[derive(Debug)]
-pub struct ExecutionPlan {
-    gpu: Gpu,
-    commands: Commands,
-}
-
-impl ExecutionPlan {
-    pub(crate) fn compute(gpu: &Gpu, dispatches: Vec<Dispatch>) -> Self {
-        Self {
-            gpu: gpu.clone(),
-            commands: Commands::Compute(dispatches),
-        }
+impl Commands {
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::Compute(dispatches) if dispatches.is_empty())
     }
 
     pub(crate) fn copy_identity<T: StorageType>(
@@ -50,46 +39,34 @@ impl ExecutionPlan {
     ) -> Result<Self> {
         let source = gpu.upload(&[identity])?;
 
-        Ok(Self {
-            gpu: gpu.clone(),
-            commands: Commands::CopyIdentity {
-                source: source.raw().clone(),
-                output: output.raw().clone(),
-            },
+        Ok(Self::CopyIdentity {
+            source: source.raw().clone(),
+            output: output.raw().clone(),
         })
     }
 
-    pub fn dispatch_count(&self) -> usize {
-        match &self.commands {
-            Commands::Compute(dispatches) => dispatches.len(),
-            Commands::CopyIdentity { .. } => 0,
+    pub(crate) fn dispatch_count(&self) -> usize {
+        match self {
+            Self::Compute(dispatches) => dispatches.len(),
+            Self::CopyIdentity { .. } => 0,
         }
     }
 
     /// record all work into an encoder from the same device, without submitting it
-    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
-        match &self.commands {
-            Commands::Compute(dispatches) if dispatches.is_empty() => {}
-            Commands::Compute(dispatches) => {
+    pub(crate) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        match self {
+            Self::Compute(dispatches) if dispatches.is_empty() => {}
+            Self::Compute(dispatches) => {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
 
                 for dispatch in dispatches {
                     dispatch.record(&mut pass);
                 }
             }
-            Commands::CopyIdentity { source, output } => {
+            Self::CopyIdentity { source, output } => {
                 encoder.copy_buffer_to_buffer(source, 0, output, 0, source.size());
             }
         }
-    }
-
-    /// submit the recorded operations without a CPU wait or readback
-    pub fn run(&self) -> Result<()> {
-        if matches!(&self.commands, Commands::Compute(dispatches) if dispatches.is_empty()) {
-            return Ok(());
-        }
-
-        self.gpu.submit(|encoder| self.encode(encoder))
     }
 }
 

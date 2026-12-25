@@ -126,7 +126,7 @@ mod tests {
             .map(|(table, i)| table.get(i).unwrap_or(-1))
             .compile(&gpu)?;
 
-        let plan = lookup.prepare((&indices, &values), &output)?;
+        let plan = lookup.prepare_into((&indices, &values), &output)?;
         assert_eq!(plan.dispatch_count(), 1);
         plan.run()?;
 
@@ -183,14 +183,14 @@ mod tests {
         );
         assert!(
             pipeline
-                .prepare((&empty, &one, &empty, &long), &empty)
+                .prepare_into((&empty, &one, &empty, &long), &empty)
                 .is_err()
         );
         assert!(pipeline.run((&empty, &one, &empty, &long))?.is_empty());
         assert!(pipeline.run((&indices, &one, &one, &long)).is_err());
         assert!(
             pipeline
-                .prepare((&indices, &fallback, &indices, &long), &fallback)
+                .prepare_into((&indices, &fallback, &indices, &long), &fallback)
                 .is_err()
         );
 
@@ -258,18 +258,18 @@ mod tests {
         let scan = Pipeline::<u32>::new()
             .exclusive_prefix_scan(Sum)
             .compile(&gpu)?
-            .prepare(&starts, &ranks)?;
+            .prepare_into(&starts, &ranks)?;
 
         let search = Pipeline::<i32>::new()
             .find_previous(Min, |a, b| a.lt(b))
             .compile(&gpu)?
-            .prepare(&depths, &parents)?;
+            .prepare_into(&depths, &parents)?;
 
         let gather = Pipeline::<u32>::new()
             .with_buffer::<u32>()
             .map(|(byte, ranks)| ranks.get(byte).unwrap_or(u32::MAX))
             .compile(&gpu)?
-            .prepare((&parents, &ranks), &output)?;
+            .prepare_into((&parents, &ranks), &output)?;
 
         gpu.submit(|encoder| {
             scan.encode(encoder);

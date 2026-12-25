@@ -1,7 +1,12 @@
 use anyhow::{Context, Result, ensure};
-use std::{marker::PhantomData, sync::mpsc};
+use std::{collections::HashMap, marker::PhantomData, sync::mpsc};
 
-use crate::{Gpu, gpu::capture_errors, types::StorageType};
+use crate::{
+    Gpu, Pipeline, Stream,
+    gpu::capture_errors,
+    source::{ProducerId, Source},
+    types::StorageType,
+};
 use wgpu::BufferUsages;
 
 /// ```compile_fail
@@ -10,15 +15,46 @@ use wgpu::BufferUsages;
 ///     let _ = gpu.allocate::<bool>(4);
 /// }
 /// ```
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Buffer<T: StorageType> {
-    gpu: Gpu,
-    raw: wgpu::Buffer,
-    len: usize,
+    allocation: Allocation,
     marker: PhantomData<T>,
 }
 
+#[derive(Debug, Clone)]
+struct Allocation {
+    gpu: Gpu,
+    raw: wgpu::Buffer,
+    len: usize,
+}
+
+// Only a producer's typed key can retrieve its allocation. The untyped storage
+// stays private here so no caller can choose a different element type on lookup.
+#[derive(Default)]
+pub(crate) struct ProducerCache(HashMap<u64, Allocation>);
+
+impl ProducerCache {
+    pub(crate) fn get<T: StorageType>(&self, id: ProducerId<T>) -> Option<Buffer<T>> {
+        self.0.get(&id.key()).map(|allocation| Buffer {
+            allocation: allocation.clone(),
+            marker: PhantomData,
+        })
+    }
+
+    pub(crate) fn insert<T: StorageType>(&mut self, id: ProducerId<T>, buffer: &Buffer<T>) {
+        self.0.insert(id.key(), buffer.allocation.clone());
+    }
+}
+
 impl<T: StorageType> Buffer<T> {
+    pub fn iter(&self) -> Stream<'_, T> {
+        Stream {
+            gpu: &self.allocation.gpu,
+            inputs: Source::Buffer(self),
+            pipeline: Pipeline::new(),
+        }
+    }
+
     pub(crate) fn allocate(gpu: &Gpu, len: usize) -> Result<Self> {
         let limits = gpu.device().limits();
         let limit = limits
@@ -29,7 +65,6 @@ impl<T: StorageType> Buffer<T> {
             .checked_mul(size_of::<T>())
             .context("buffer size overflow")? as u64;
 
-        // Keep empty storage bindable. The logical length still governs all operations.
         let size = bytes
             .max(1)
             .checked_next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
@@ -45,34 +80,36 @@ impl<T: StorageType> Buffer<T> {
         )?;
 
         Ok(Self {
-            gpu: gpu.clone(),
-            raw,
-            len,
+            allocation: Allocation {
+                gpu: gpu.clone(),
+                raw,
+                len,
+            },
             marker: PhantomData,
         })
     }
 
     pub(crate) fn belongs_to(&self, gpu: &Gpu) -> bool {
-        self.gpu.device() == gpu.device()
+        self.allocation.gpu.device() == gpu.device()
     }
 
     pub fn len(&self) -> usize {
-        self.len
+        self.allocation.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.allocation.len == 0
     }
 
     pub fn raw(&self) -> &wgpu::Buffer {
-        &self.raw
+        &self.allocation.raw
     }
 
     pub fn write(&self, values: &[T]) -> Result<()> {
         ensure!(
-            values.len() == self.len,
+            values.len() == self.allocation.len,
             "expected {} elements, received {}",
-            self.len,
+            self.allocation.len,
             values.len()
         );
 
@@ -80,16 +117,20 @@ impl<T: StorageType> Buffer<T> {
             let bytes = bytemuck::cast_slice(values);
             let aligned = bytes.len() / 4 * 4;
             if aligned != 0 {
-                self.gpu
-                    .queue()
-                    .write_buffer(&self.raw, 0, &bytes[..aligned]);
+                self.allocation.gpu.queue().write_buffer(
+                    &self.allocation.raw,
+                    0,
+                    &bytes[..aligned],
+                );
             }
             if aligned < bytes.len() {
                 let mut tail = [0; 4];
                 tail[..bytes.len() - aligned].copy_from_slice(&bytes[aligned..]);
-                self.gpu
-                    .queue()
-                    .write_buffer(&self.raw, aligned as u64, &tail);
+                self.allocation.gpu.queue().write_buffer(
+                    &self.allocation.raw,
+                    aligned as u64,
+                    &tail,
+                );
             }
         }
 
@@ -101,8 +142,8 @@ impl<T: StorageType> Buffer<T> {
             return Ok(Vec::new());
         }
 
-        let device = self.gpu.device();
-        let size = self.raw.size();
+        let device = self.allocation.gpu.device();
+        let size = self.allocation.raw.size();
 
         let staging = create_buffer(
             device,
@@ -111,8 +152,8 @@ impl<T: StorageType> Buffer<T> {
             BufferUsages::MAP_READ | BufferUsages::COPY_DST,
         )?;
 
-        self.gpu.submit(|encoder| {
-            encoder.copy_buffer_to_buffer(&self.raw, 0, &staging, 0, size);
+        self.allocation.gpu.submit(|encoder| {
+            encoder.copy_buffer_to_buffer(&self.allocation.raw, 0, &staging, 0, size);
         })?;
 
         let (tx, rx) = mpsc::channel();
@@ -129,12 +170,13 @@ impl<T: StorageType> Buffer<T> {
             .context("readback callback was dropped")?
             .context("could not map the readback buffer")?;
 
-        let mut values = vec![T::zeroed(); self.len];
+        let mut values = vec![T::zeroed(); self.allocation.len];
 
         bytemuck::cast_slice_mut(&mut values).copy_from_slice(
             &staging
                 .get_mapped_range(..)
-                .context("could not access the mapped buffer")?[..self.len * size_of::<T>()],
+                .context("could not access the mapped buffer")?
+                [..self.allocation.len * size_of::<T>()],
         );
 
         staging.unmap();

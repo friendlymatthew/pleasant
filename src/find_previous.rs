@@ -174,7 +174,7 @@ mod tests {
                 .collect::<Vec<i32>>();
             let input = gpu.upload(&values)?;
             let output = gpu.allocate::<u32>(values.len())?;
-            let plan = search.prepare(&input, &output)?;
+            let plan = search.prepare_into(&input, &output)?;
 
             let expected_dispatches = match n {
                 0 => 0,
@@ -201,12 +201,12 @@ mod tests {
         let scan = Pipeline::<i32>::new()
             .exclusive_prefix_scan(Sum)
             .compile(&gpu)?
-            .prepare(&deltas, &depths)?;
+            .prepare_into(&deltas, &depths)?;
 
         let search = Pipeline::<i32>::new()
             .find_previous(Min, |a, b| a.lt(b))
             .compile(&gpu)?
-            .prepare(&depths, &parents)?;
+            .prepare_into(&depths, &parents)?;
 
         gpu.submit(|encoder| {
             scan.encode(encoder);
@@ -227,7 +227,7 @@ mod tests {
         let mut values = vec![1u32; 65_539];
         let input = gpu.upload(&values)?;
         let output = gpu.allocate(values.len())?;
-        let plan = search.prepare(&input, &output)?;
+        let plan = search.prepare_into(&input, &output)?;
 
         plan.run()?;
         assert_eq!(output.readback()?, vec![u32::MAX; values.len()]);

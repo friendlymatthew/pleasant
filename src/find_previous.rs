@@ -79,6 +79,10 @@ impl<O: StorageType> FindPrevious<O> {
 }
 
 impl<T: StorageType> Operation<u32> for FindPrevious<T> {
+    fn name(&self) -> &'static str {
+        "find_previous"
+    }
+
     fn prepare(
         &self,
         gpu: &Gpu,

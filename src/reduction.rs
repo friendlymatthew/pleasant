@@ -136,6 +136,10 @@ impl<O: StorageType> Reduction<O> {
 }
 
 impl<O: StorageType> Operation<O> for Reduction<O> {
+    fn name(&self) -> &'static str {
+        "reduce"
+    }
+
     fn output_length(&self) -> crate::graph::OutputLength {
         crate::graph::OutputLength::Fixed(1)
     }

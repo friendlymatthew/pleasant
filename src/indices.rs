@@ -13,6 +13,10 @@ use crate::{
 pub(crate) struct Indices;
 
 impl Operation<u32> for Indices {
+    fn name(&self) -> &'static str {
+        "filter"
+    }
+
     fn output_length(&self) -> OutputLength {
         OutputLength::Compact
     }

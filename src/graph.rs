@@ -15,22 +15,52 @@ use crate::{
 pub struct ComputeGraph<O> {
     outputs: O,
     gpu: Gpu,
-    stages: Vec<Commands>,
+    stages: Vec<(&'static str, Commands)>,
 }
 
 impl<O: Clone> ComputeGraph<O> {
     /// the number of compute dispatches
     pub fn dispatch_count(&self) -> usize {
-        self.stages.iter().map(Commands::dispatch_count).sum()
+        self.stages
+            .iter()
+            .map(|(_, commands)| commands.dispatch_count())
+            .sum()
     }
 
     /// record the stages and return handles to their output buffers
     /// submit the encoder before reading the results
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) -> O {
-        for stage in &self.stages {
+        for (_, stage) in &self.stages {
             stage.encode(encoder);
         }
         self.outputs.clone()
+    }
+
+    /// run once and wait for wall time and optional per-dispatch gpu timestamps
+    ///
+    /// profiling drains earlier work before timing and reuses the graph's output buffers
+    /// timestamped dispatches use separate compute passes, which can change performance
+    /// devices without timestamp queries still report wall time and dispatch counts
+    ///
+    /// ```
+    /// # fn main() -> anyhow::Result<()> {
+    /// use pleasant::{Buffer, Gpu, monoid::SumU32};
+    ///
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
+    /// let graph = input.iter().map(|x| x + 1).reduce(SumU32).compile()?;
+    ///
+    /// let (output, profile) = graph.profile()?;
+    ///
+    /// println!("{profile}");
+    /// assert_eq!(output.to_vec()?, [9]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn profile(&self) -> Result<(O, crate::Profile)> {
+        let profile = crate::profile::run(&self.gpu, &self.stages, self.dispatch_count())?;
+
+        Ok((self.outputs.clone(), profile))
     }
 
     /// submit all stages and return the output handles without waiting for the gpu
@@ -53,6 +83,8 @@ pub(crate) enum OutputLength {
 
 /// prepare one stage after its input buffers and destination are known
 pub(crate) trait Operation<T: StorageType> {
+    fn name(&self) -> &'static str;
+
     fn is_identity(&self) -> bool {
         false
     }
@@ -69,7 +101,7 @@ pub(crate) struct ComputeGraphBuilder {
     cache: HashMap<ProducerId, Allocation>,
     destination: Option<wgpu::Buffer>,
     gpu: Gpu,
-    stages: Vec<Commands>,
+    stages: Vec<(&'static str, Commands)>,
 }
 
 impl ComputeGraphBuilder {
@@ -82,9 +114,9 @@ impl ComputeGraphBuilder {
         }
     }
 
-    pub(crate) fn push(&mut self, commands: Commands) {
+    pub(crate) fn push(&mut self, name: &'static str, commands: Commands) {
         if !commands.is_empty() {
-            self.stages.push(commands);
+            self.stages.push((name, commands));
         }
     }
 
@@ -247,7 +279,7 @@ impl ComputeGraphBuilder {
                 &[&left.allocation, &right.allocation],
             )?;
 
-            self.push(Commands::Compute(vec![dispatch]));
+            self.push("unzip", Commands::Compute(vec![dispatch]));
         }
 
         // the normal producer cache stores the requested side on return
@@ -289,7 +321,10 @@ impl ComputeGraphBuilder {
         let output = self.allocate(expected, count, destination)?;
 
         if !output.is_empty() {
-            self.push(operation.prepare(&self.gpu, &inputs, &output)?);
+            self.push(
+                operation.name(),
+                operation.prepare(&self.gpu, &inputs, &output)?,
+            );
         }
         Ok(output)
     }

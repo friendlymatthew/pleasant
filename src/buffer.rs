@@ -295,19 +295,7 @@ impl<T: StorageType, L: Length> Buffer<T, L> {
             }
         })?;
 
-        let (tx, rx) = mpsc::channel();
-
-        staging.map_async(wgpu::MapMode::Read, .., move |result| {
-            let _ = tx.send(result);
-        });
-
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .context("waiting for GPU readback failed")?;
-
-        rx.recv()
-            .context("readback callback was dropped")?
-            .context("could not map the readback buffer")?;
+        map_read(device, &staging)?;
 
         let values = {
             let bytes = staging
@@ -345,7 +333,25 @@ impl<T: StorageType, L: Length> Buffer<T, L> {
     }
 }
 
-fn create_buffer(
+pub(crate) fn map_read(device: &wgpu::Device, staging: &wgpu::Buffer) -> Result<()> {
+    let (tx, rx) = mpsc::channel();
+
+    staging.map_async(wgpu::MapMode::Read, .., move |result| {
+        let _ = tx.send(result);
+    });
+
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .context("waiting for GPU readback failed")?;
+
+    rx.recv()
+        .context("readback callback was dropped")?
+        .context("could not map the readback buffer")?;
+
+    Ok(())
+}
+
+pub(crate) fn create_buffer(
     device: &wgpu::Device,
     label: &str,
     size: u64,

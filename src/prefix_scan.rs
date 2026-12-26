@@ -70,6 +70,13 @@ impl<O: StorageType> PrefixScan<O> {
 }
 
 impl<O: StorageType> Operation<O> for PrefixScan<O> {
+    fn name(&self) -> &'static str {
+        match self.kind {
+            PrefixScanKind::Inclusive => "inclusive_prefix_scan",
+            PrefixScanKind::Exclusive => "exclusive_prefix_scan",
+        }
+    }
+
     fn prepare(&self, gpu: &Gpu, input: &[BoundInput<'_>], output: &Buffer<O>) -> Result<Commands> {
         let [initial, totals, propagate] = self.kernels(BoundInput::signature(input));
         let initial = initial.compile(gpu, "pleasant local prefix scan")?;

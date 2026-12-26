@@ -18,6 +18,7 @@ mod ir;
 mod layout;
 pub mod monoid;
 mod prefix_scan;
+mod profile;
 mod reduction;
 mod shape;
 mod source;
@@ -33,6 +34,7 @@ pub use expr::Expr;
 pub use gpu::Gpu;
 pub use graph::ComputeGraph;
 pub use monoid::Monoid;
+pub use profile::{DispatchProfile, Profile, StageProfile};
 pub use stream::{Compile, Stream};
 pub use types::StorageType;
 

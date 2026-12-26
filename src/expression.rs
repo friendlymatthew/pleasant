@@ -59,6 +59,10 @@ impl<A: StorageType, B: StorageType> Expression<(A, B)> {
 }
 
 impl<T: StorageType> Operation<T> for Expression<T> {
+    fn name(&self) -> &'static str {
+        "map"
+    }
+
     fn is_identity(&self) -> bool {
         matches!(self.graph.get_node(self.roots).node, Node::Arg(0))
     }

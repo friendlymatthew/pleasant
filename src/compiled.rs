@@ -29,7 +29,7 @@ pub(crate) fn checked_element_count(workgroup_size: u32, items_per_thread: u32) 
 }
 
 impl Kernel {
-    pub(crate) fn compile(self, gpu: &Gpu, label: &str) -> Result<CompiledKernel> {
+    pub(crate) fn compile(self, gpu: &Gpu, label: &'static str) -> Result<CompiledKernel> {
         let device = gpu.device();
 
         let module = capture_errors(device, || {
@@ -55,6 +55,7 @@ impl Kernel {
         .with_context(|| format!("failed to create compute pipeline for {label}"))?;
 
         Ok(CompiledKernel {
+            label,
             pipeline,
             kernel: self,
         })
@@ -76,6 +77,7 @@ impl Kernel {
 
 #[derive(Debug)]
 pub(crate) struct CompiledKernel {
+    label: &'static str,
     pipeline: wgpu::ComputePipeline,
     kernel: Kernel,
 }
@@ -119,6 +121,7 @@ impl CompiledKernel {
         )?;
 
         Ok(Dispatch {
+            name: self.label.strip_prefix("pleasant ").unwrap_or(self.label),
             pipeline: self.pipeline.clone(),
             bindings,
             workgroups: grid,
@@ -225,13 +228,16 @@ mod tests {
         let input = Buffer::from_slice(&gpu, &[1u32; 65])?;
         let output = Buffer::<u32>::zeros(&gpu, 1)?;
         let mut builder = ComputeGraphBuilder::new(&gpu);
-        builder.push(reduction.prepare_with_configs(
-            &gpu,
-            &[BoundInput::new(&input)],
-            &output,
-            initial,
-            partial,
-        )?);
+        builder.push(
+            "reduce",
+            reduction.prepare_with_configs(
+                &gpu,
+                &[BoundInput::new(&input)],
+                &output,
+                initial,
+                partial,
+            )?,
+        );
         let plan = builder.finish(output.clone());
 
         // the initial pass consumes 16 inputs per group, then each group reduces four
@@ -289,13 +295,16 @@ mod tests {
         let input = Buffer::from_slice(&gpu, &values)?;
         let output = Buffer::zeros(&gpu, 1)?;
         let mut builder = ComputeGraphBuilder::new(&gpu);
-        builder.push(reduction.prepare_with_configs(
-            &gpu,
-            &[BoundInput::new(&input)],
-            &output,
-            config,
-            config,
-        )?);
+        builder.push(
+            "reduce",
+            reduction.prepare_with_configs(
+                &gpu,
+                &[BoundInput::new(&input)],
+                &output,
+                config,
+                config,
+            )?,
+        );
         let plan = builder.finish(output.clone());
 
         assert_eq!(plan.dispatch_count(), 3);
@@ -406,8 +415,8 @@ mod tests {
         let compute = double.prepare(&gpu, &[BoundInput::new(&input)], &output)?;
 
         let mut builder = ComputeGraphBuilder::new(&gpu);
-        builder.push(copy);
-        builder.push(compute);
+        builder.push("copy", copy);
+        builder.push("map", compute);
         let graph = builder.finish(output.clone());
 
         assert_eq!(graph.dispatch_count(), 1);

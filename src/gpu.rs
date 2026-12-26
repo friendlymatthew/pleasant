@@ -15,7 +15,12 @@ impl Gpu {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .context("could not select adapter")?;
 
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+        let descriptor = wgpu::DeviceDescriptor {
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+            ..Default::default()
+        };
+
+        let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))
             .context("could not create device")?;
 
         Ok(Self::from_wgpu(device, queue))

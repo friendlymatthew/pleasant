@@ -615,6 +615,35 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
         self.defer(self.expression.find_previous(monoid, predicate))
     }
 
+    /// search only at positions where the guard accepts the current value
+    ///
+    /// skipped positions return `u32::MAX` and remain candidates for later searches
+    /// the guard runs once per position before traversal, with no extra dispatch
+    /// the predicate follows the same block summary law as [`Stream::find_previous`]
+    ///
+    /// ```
+    /// # fn main() -> anyhow::Result<()> {
+    /// use pleasant::{Buffer, Gpu, monoid::MinI32};
+    ///
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[1i32, 3, 2, 4])?;
+    /// let graph = input.iter()
+    ///     .find_previous_if(MinI32, |x| x.gt(2), |a, b| a.lt(b))
+    ///     .compile()?;
+    ///
+    /// assert_eq!(graph.run()?.to_vec()?, [u32::MAX, 0, u32::MAX, 2]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn find_previous_if(
+        &self,
+        monoid: impl Monoid<Element = O>,
+        guard: impl for<'e> FnOnce(Expr<'e, O>) -> Expr<'e, bool>,
+        predicate: impl for<'e> FnOnce(Expr<'e, O>, Expr<'e, O>) -> Expr<'e, bool>,
+    ) -> Stream<'a, u32, L> {
+        self.defer(self.expression.find_previous(monoid, predicate).when(guard))
+    }
+
     /// reduce the stream to one element, using the monoid identity for empty inputs
     /// preceding maps run in the first reduction pass
     ///

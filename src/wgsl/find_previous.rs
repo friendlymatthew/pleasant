@@ -10,7 +10,11 @@ use crate::{
     types::Type,
 };
 
-pub(crate) fn emit_find_previous<T: StorageType>(predicate: &str, dynamic: bool) -> Kernel {
+pub(crate) fn emit_find_previous<T: StorageType>(
+    predicate: &str,
+    guard: Option<&str>,
+    dynamic: bool,
+) -> Kernel {
     let mut inputs = [InputBinding::Element(T::TYPE); LEVELS];
     inputs[0] = InputBinding::element(T::TYPE, dynamic);
 
@@ -32,11 +36,18 @@ pub(crate) fn emit_find_previous<T: StorageType>(predicate: &str, dynamic: bool)
         .unwrap();
     }
 
+    let early_return = if guard.is_some() {
+        "\n    if !should_search(current) { return 0xffffffffu; }"
+    } else {
+        ""
+    };
+    let guard = guard.unwrap_or_default();
+
     let workgroup_size = 256;
     let source = format!(
         r#"{bindings}
 
-{predicate}
+{predicate}{guard}
 fn read_level(level: u32, index: u32) -> {ty} {{
     switch level {{
 {cases}        default: {{ return {base}; }}
@@ -44,7 +55,7 @@ fn read_level(level: u32, index: u32) -> {ty} {{
 }}
 
 fn previous(i: u32) -> u32 {{
-    let current = {current};
+    let current = {current};{early_return}
     var level = 0u;
     var cursor = i;
     var begin = i - i % {WIDTH}u;
@@ -106,7 +117,7 @@ mod tests {
     #[test]
     fn signed_previous_smaller() {
         let search = Expression::<i32>::new().find_previous(monoid::MinI32, |a, b| a.lt(b));
-        let kernel = emit_find_previous::<i32>(&search.predicate_wgsl(), false);
+        let kernel = emit_find_previous::<i32>(&search.predicate_wgsl(), None, false);
 
         let module = naga::front::wgsl::parse_str(&kernel.source).unwrap();
         Validator::new(ValidationFlags::all(), Capabilities::empty())

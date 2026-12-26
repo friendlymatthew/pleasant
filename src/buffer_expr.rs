@@ -22,6 +22,56 @@ impl<'a, T: StorageType> BufferExpr<'a, T> {
         Expr::from_id(self.graph, self.length)
     }
 
+    /// read an odd number of elements centered on an index in increasing order
+    /// each position outside the live buffer uses the supplied padding
+    ///
+    /// ```
+    /// # fn main() -> anyhow::Result<()> {
+    /// use pleasant::{Buffer, Gpu};
+    ///
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
+    /// let sums = input.iter().enumerate().with_buffer(&input)
+    ///     .map(|((i, _), values)| {
+    ///         let [left, center, right] = values.window::<3>(i, 0);
+    ///         left + center + right
+    ///     })
+    ///     .compile()?
+    ///     .run()?;
+    ///
+    /// assert_eq!(sums.to_vec()?, [3, 6, 5]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn window<const N: usize>(
+        self,
+        center: impl IntoExpr<'a, u32>,
+        padding: impl IntoExpr<'a, T>,
+    ) -> [Expr<'a, T>; N] {
+        const {
+            assert!(
+                N % 2 == 1 && N <= u32::MAX as usize,
+                "window width must be odd and fit in u32"
+            );
+        }
+
+        let center = center.into_expr(self.graph);
+        let padding = padding.into_expr(self.graph);
+
+        std::array::from_fn(|i| {
+            let offset = i.abs_diff(N / 2) as u32;
+
+            // map underflow and overflow to the invalid index u32::MAX
+            let index = match i.cmp(&(N / 2)) {
+                std::cmp::Ordering::Less => center.max(offset - 1) - offset,
+                std::cmp::Ordering::Equal => center,
+                std::cmp::Ordering::Greater => center.min(u32::MAX - offset) + offset,
+            };
+
+            self.get(index).unwrap_or(padding)
+        })
+    }
+
     /// look up an element by its unsigned index
     pub fn get(self, index: impl IntoExpr<'a, u32>) -> OptionExpr<'a, T> {
         OptionExpr {
@@ -112,6 +162,88 @@ mod tests {
             let _ = b.map(|_| table);
             table.len()
         });
+    }
+
+    #[test]
+    fn centered_windows_pad_both_edges_without_wrapping() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let indices = Buffer::from_slice(&gpu, &[0u32, 1, 2, 3, u32::MAX])?;
+        let values = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
+
+        let graph = indices
+            .iter()
+            .with_buffer(&values)
+            .map(|(i, table)| {
+                let [a, b, c, d, e] = table.window::<5>(i, 9);
+                a * 10000 + b * 1000 + c * 100 + d * 10 + e
+            })
+            .compile()?;
+
+        assert_eq!(graph.dispatch_count(), 1);
+        assert_eq!(graph.run()?.to_vec()?, [99123, 91239, 12399, 23999, 99999]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn byte_windows_cross_packed_words() -> Result<()> {
+        use crate::Compile;
+
+        let gpu = Gpu::new()?;
+        let input = Buffer::from_slice(&gpu, b"12 34 5")?;
+
+        let graph = input
+            .iter()
+            .enumerate()
+            .with_buffer(&input)
+            .map(|((i, _), bytes)| {
+                let [previous, byte, next] = bytes.window::<3>(i, b' ');
+
+                (
+                    previous.eq(b' ') & byte.ne(b' '),
+                    byte.ne(b' ') & next.eq(b' '),
+                )
+            })
+            .unzip()
+            .compile()?;
+
+        let (starts, ends) = graph.run()?;
+
+        assert_eq!(graph.dispatch_count(), 1);
+        assert_eq!(
+            starts.to_vec()?,
+            [true, false, false, true, false, false, true]
+        );
+        assert_eq!(
+            ends.to_vec()?,
+            [false, true, false, false, true, false, true]
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn windows_follow_live_length_on_replay() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 0, 2])?;
+        let live = input.iter().filter(|x| x.ne(0));
+        let indices = Buffer::from_slice(&gpu, &[0u32, 1])?;
+
+        let graph = indices
+            .iter()
+            .with_stream(&live)
+            .map(|(i, table)| {
+                let [left, center, right] = table.window::<3>(i, i + 7);
+                left * 100 + center * 10 + right
+            })
+            .compile()?;
+
+        assert_eq!(graph.run()?.to_vec()?, [712, 128]);
+
+        input.copy_from_slice(&[0, 0, 0])?;
+        assert_eq!(graph.run()?.to_vec()?, [777, 888]);
+
+        Ok(())
     }
 
     #[test]

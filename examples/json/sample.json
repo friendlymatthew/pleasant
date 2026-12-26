@@ -1,0 +1,20 @@
+{
+  "escaped\"key": "she said \"hello\"",
+  "slashes": [
+    "one \\",
+    "two \\\\",
+    "\\\"",
+    "\\\\\""
+  ],
+  "punctuation": "[{\"nested\":true}, null] : ,",
+  "empty": "",
+  "unicode": "café 🐈 \uD83D\uDE00",
+  "controls": "a\nb\tc",
+  "nested": [
+    {},
+    [],
+    null,
+    false,
+    -1.25e-7
+  ]
+}

@@ -20,6 +20,7 @@ pub(crate) struct FindPrevious<O: StorageType> {
     expression: Expression<O>,
     monoid: SymbolicMonoid<O>,
     predicate: SymbolicPredicate,
+    guard: Option<SymbolicPredicate>,
 }
 
 struct SymbolicPredicate {
@@ -55,11 +56,24 @@ impl<O: StorageType> Expression<O> {
             expression: self.clone(),
             monoid: SymbolicMonoid::new(monoid),
             predicate: SymbolicPredicate::new(predicate),
+            guard: None,
         }
     }
 }
 
 impl<O: StorageType> FindPrevious<O> {
+    pub(crate) fn when(
+        mut self,
+        guard: impl for<'a> FnOnce(Expr<'a, O>) -> Expr<'a, bool>,
+    ) -> Self {
+        let graph = Graph::new();
+        let current = graph.input::<O>(0);
+        let root = guard(current).id();
+
+        self.guard = Some(SymbolicPredicate { graph, root });
+        self
+    }
+
     pub fn predicate_wgsl(&self) -> String {
         self.predicate.wgsl()
     }
@@ -73,14 +87,23 @@ impl<O: StorageType> FindPrevious<O> {
             items_per_thread: 1,
         };
         let summarize = wgsl::emit_reduce(&self.monoid, None, config);
-        let search = wgsl::emit_find_previous::<O>(&self.predicate_wgsl(), dynamic);
+        let guard = self
+            .guard
+            .as_ref()
+            .map(|g| wgsl::emit_function(&g.graph, g.root, "should_search"));
+        let search =
+            wgsl::emit_find_previous::<O>(&self.predicate_wgsl(), guard.as_deref(), dynamic);
         (transform, summarize, search)
     }
 }
 
 impl<T: StorageType> Operation<u32> for FindPrevious<T> {
     fn name(&self) -> &'static str {
-        "find_previous"
+        if self.guard.is_some() {
+            "find_previous_if"
+        } else {
+            "find_previous"
+        }
     }
 
     fn prepare(
@@ -203,6 +226,76 @@ mod tests {
             assert_eq!(plan.dispatch_count(), expected_dispatches);
             plan.run()?;
             assert_eq!(output.to_vec()?, reference(&values, |a, b| a < b));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn skipped_queries_still_match_across_summary_levels() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let mut flags = vec![0u32; 4099];
+        flags[31] = 2;
+        flags[2048] = 1;
+        flags[4098] = 1;
+
+        let input = Buffer::from_slice(&gpu, &flags)?;
+        let search = input
+            .iter()
+            .find_previous_if(
+                monoid::BitOrU32,
+                |current| (current & 1).ne(0),
+                |previous, _| (previous & 2).ne(0),
+            )
+            .compile()?;
+        let unguarded = input
+            .iter()
+            .find_previous(monoid::BitOrU32, |previous, _| (previous & 2).ne(0))
+            .compile()?;
+
+        assert_eq!(search.dispatch_count(), unguarded.dispatch_count());
+
+        let mut expected = vec![u32::MAX; flags.len()];
+        expected[2048] = 31;
+        expected[4098] = 31;
+        assert_eq!(search.run()?.to_vec()?, expected);
+
+        // replay with every query disabled, including positions that matched before
+        flags.fill(2);
+        input.copy_from_slice(&flags)?;
+
+        assert_eq!(search.run()?.to_vec()?, vec![u32::MAX; flags.len()]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn guarded_search_uses_transformed_values_and_live_indices() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = Buffer::<u8>::zeros(&gpu, 7)?;
+        let graph = input
+            .iter()
+            .filter(|x| x.ne(0))
+            .map(|x| x + 1)
+            .find_previous_if(monoid::MinU8, |x| x.ge(4), |a, b| a.lt(b))
+            .compile()?;
+
+        for values in [
+            [0, 2, 3, 0, 1, 2, 4],
+            [0; 7],
+            [5, 4, 3, 6, 7, 8, 9],
+            [3, 1, 2, 3, 0, 0, 0],
+        ] {
+            input.copy_from_slice(&values)?;
+
+            let live: Vec<_> = values
+                .into_iter()
+                .filter(|&x| x != 0)
+                .map(|x| x + 1)
+                .collect();
+            let expected = reference(&live, |a, b| b >= 4 && a < b);
+
+            assert_eq!(graph.run()?.to_vec()?, expected);
         }
 
         Ok(())

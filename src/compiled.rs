@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use std::sync::Arc;
 
 use crate::{
     Buffer, Gpu, StorageType,
@@ -57,7 +58,7 @@ impl Kernel {
         Ok(CompiledKernel {
             label,
             pipeline,
-            kernel: self,
+            kernel: Arc::new(self),
         })
     }
 
@@ -79,7 +80,7 @@ impl Kernel {
 pub(crate) struct CompiledKernel {
     label: &'static str,
     pipeline: wgpu::ComputePipeline,
-    kernel: Kernel,
+    kernel: Arc<Kernel>,
 }
 
 impl CompiledKernel {
@@ -121,7 +122,8 @@ impl CompiledKernel {
         )?;
 
         Ok(Dispatch {
-            name: self.label.strip_prefix("pleasant ").unwrap_or(self.label),
+            label: self.label,
+            kernel: self.kernel.clone(),
             pipeline: self.pipeline.clone(),
             bindings,
             workgroups: grid,
@@ -369,6 +371,18 @@ mod tests {
 
             assert_eq!(plan.dispatch_count(), passes, "length {len}");
 
+            let shaders = plan.shaders().collect::<Vec<_>>();
+            assert_eq!(shaders.len(), passes);
+            for (i, (label, wgsl)) in shaders.into_iter().enumerate() {
+                let expected_label = if i == 0 {
+                    "pleasant initial reduction"
+                } else {
+                    "pleasant partial reduction"
+                };
+                assert_eq!(label, expected_label);
+                assert_eq!(wgsl.contains("fn transform("), i == 0);
+            }
+            assert_eq!(output.to_vec()?, [u32::MAX]);
             plan.run()?;
 
             assert_eq!(output.to_vec()?, [expected], "length {len}");

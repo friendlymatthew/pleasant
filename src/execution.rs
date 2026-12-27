@@ -1,15 +1,21 @@
-use crate::{Buffer, Gpu, StorageType};
+use crate::{Buffer, Gpu, StorageType, compiled::Kernel};
 use anyhow::{Context, Result, ensure};
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub(crate) struct Dispatch {
-    pub(crate) name: &'static str,
+    pub(crate) label: &'static str,
+    pub(crate) kernel: Arc<Kernel>,
     pub(crate) pipeline: wgpu::ComputePipeline,
     pub(crate) bindings: wgpu::BindGroup,
     pub(crate) workgroups: [u32; 3],
 }
 
 impl Dispatch {
+    pub(crate) fn name(&self) -> &'static str {
+        self.label.strip_prefix("pleasant ").unwrap_or(self.label)
+    }
+
     pub(crate) fn record(&self, pass: &mut wgpu::ComputePass<'_>) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bindings, &[]);
@@ -46,10 +52,10 @@ impl Commands {
         })
     }
 
-    pub(crate) fn dispatch_count(&self) -> usize {
+    pub(crate) fn dispatches(&self) -> &[Dispatch] {
         match self {
-            Self::Compute(dispatches) => dispatches.len(),
-            Self::CopyIdentity { .. } => 0,
+            Self::Compute(dispatches) => dispatches,
+            Self::CopyIdentity { .. } => &[],
         }
     }
 

@@ -23,8 +23,19 @@ impl<O: Clone> ComputeGraph<O> {
     pub fn dispatch_count(&self) -> usize {
         self.stages
             .iter()
-            .map(|(_, commands)| commands.dispatch_count())
+            .map(|(_, commands)| commands.dispatches().len())
             .sum()
+    }
+
+    /// borrow the shader label and generated WGSL for each dispatch in execution order
+    ///
+    /// inspection submits no work. Reused shaders appear once per dispatch.
+    /// Buffer copies have no shader and are skipped.
+    pub fn shaders(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.stages
+            .iter()
+            .flat_map(|(_, commands)| commands.dispatches())
+            .map(|dispatch| (dispatch.label, dispatch.kernel.source.as_str()))
     }
 
     /// record the stages and return handles to their output buffers

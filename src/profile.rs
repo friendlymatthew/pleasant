@@ -162,7 +162,7 @@ impl Timestamps {
             for dispatch in dispatches {
                 let (query_set, index) = pairs.next().expect("one pair per dispatch");
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some(dispatch.name),
+                    label: Some(dispatch.name()),
                     timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
                         query_set,
                         beginning_of_pass_write_index: Some(index),
@@ -239,7 +239,7 @@ pub(crate) fn run(
             Commands::Compute(items) => items
                 .iter()
                 .map(|item| DispatchProfile {
-                    name: item.name,
+                    name: item.name(),
                     gpu_time: None,
                 })
                 .collect(),

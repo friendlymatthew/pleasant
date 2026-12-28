@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "Derive GPU structs for Pleasant"
+repository = "https://github.com/friendlymatthew/pleasant"
 
 [lib]
 proc-macro = true

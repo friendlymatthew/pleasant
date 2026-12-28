@@ -9,7 +9,7 @@ use crate::{
     source::{Producer, ProducerId, Source},
 };
 
-/// A reusable GPU computation with fixed buffer bindings.
+/// A compiled, reusable GPU computation with fixed buffer bindings.
 ///
 /// [`crate::Stream::compile`] binds the graph to its input buffers. Replace their
 /// contents with [`Buffer::copy_from_slice`] to process new data of the same length.
@@ -67,7 +67,11 @@ impl<O: Clone> ComputeGraph<O> {
     ///
     /// let gpu = Gpu::new()?;
     /// let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
-    /// let graph = input.iter().map(|x| x + 1).reduce(SumU32).compile()?;
+    ///
+    /// let graph = input.iter()
+    ///     .map(|x| x + 1)
+    ///     .reduce(SumU32)
+    ///     .compile()?;
     ///
     /// let (output, profile) = graph.profile()?;
     ///

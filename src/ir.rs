@@ -7,6 +7,7 @@ use crate::{
 };
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+#[allow(missing_docs, reason = "internal GpuStruct derive support")]
 pub struct NodeId(u32);
 
 impl NodeId {
@@ -16,6 +17,7 @@ impl NodeId {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[allow(missing_docs, reason = "internal GpuStruct derive support")]
 pub enum Lit {
     Struct(Type, Vec<Lit>),
     Bool(bool),
@@ -189,10 +191,12 @@ pub struct TypedNode {
 }
 
 #[derive(Debug, Default, Clone)]
+#[allow(missing_docs, reason = "internal GpuStruct derive support")]
 pub struct Graph {
     nodes: RefCell<Vec<TypedNode>>,
 }
 
+#[allow(missing_docs, reason = "internal GpuStruct derive support")]
 impl Graph {
     pub fn new() -> Self {
         Self::default()

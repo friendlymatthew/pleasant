@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 
-/// A cloneable handle to a single wgpu device and its submission queue.
+/// A handle to a wgpu device and its submission queue.
 #[derive(Debug, Clone)]
 pub struct Gpu {
     device: wgpu::Device,
@@ -35,10 +35,12 @@ impl Gpu {
         Self { device, queue }
     }
 
+    /// Returns a reference to the underlying wgpu device.
     pub fn device(&self) -> &wgpu::Device {
         &self.device
     }
 
+    /// Returns a reference to the device's submission queue.
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
     }
@@ -55,6 +57,7 @@ impl Gpu {
         Ok(result)
     }
 
+    /// Flushes the queue and waits for all previously submitted work to finish.
     pub fn wait(&self) -> Result<()> {
         let index = self
             .queue

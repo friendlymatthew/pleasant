@@ -7,7 +7,7 @@ use crate::{
     shape::{IntoShape, Shape},
 };
 
-/// A read-only buffer available to every invocation of a symbolic expression.
+/// A read-only view of a buffer for indexed access within a shader.
 #[derive(Clone, Copy, Debug)]
 pub struct BufferExpr<'a, T: StorageType> {
     graph: &'a Graph,
@@ -31,6 +31,7 @@ impl<'a, T: StorageType> BufferExpr<'a, T> {
     ///
     /// let gpu = Gpu::new()?;
     /// let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
+    ///
     /// let sums = input.iter().enumerate().with_buffer(&input)
     ///     .map(|((i, _), values)| {
     ///         let [left, center, right] = values.window::<3>(i, 0);
@@ -81,7 +82,7 @@ impl<'a, T: StorageType> BufferExpr<'a, T> {
     }
 }
 
-/// A symbolic lookup that may be out of bounds.
+/// The symbolic result of a buffer lookup that may be out of bounds.
 #[must_use]
 #[derive(Clone, Copy, Debug)]
 pub struct OptionExpr<'a, T: StorageType> {

@@ -15,11 +15,16 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// A stream or buffer whose length is known on the host.
+/// Marks a buffer or stream whose length is known on the CPU.
+///
+/// This is the default length marker for [`Buffer`] and [`Stream`].
 #[derive(Debug, Clone, Copy)]
 pub struct Fixed;
 
-/// A stream or buffer whose logical length is computed on the GPU.
+/// Marks a buffer or stream whose logical length is determined on the GPU.
+///
+/// [`Stream::filter`] produces a dynamic stream because the number of matches
+/// depends on the input values.
 ///
 /// [`Buffer::capacity`] gives the maximum number of elements. [`Buffer::read_len`]
 /// waits for the current count. If you also need the values, [`Buffer::to_vec`]
@@ -27,12 +32,14 @@ pub struct Fixed;
 ///
 /// ```compile_fail,E0599
 /// fn length(b: &pleasant::Buffer<u32, pleasant::Dynamic>) {
+///     // dynamic buffers expose read_len() instead of len()
 ///     let _ = b.len();
 /// }
 /// ```
 ///
 /// ```compile_fail,E0599
 /// fn overwrite(b: &pleasant::Buffer<u32, pleasant::Dynamic>) {
+///     // only fixed-length buffers support copy_from_slice()
 ///     let _ = b.copy_from_slice(&[1]);
 /// }
 /// ```
@@ -42,7 +49,9 @@ pub struct Dynamic;
 impl sealed::Sealed for Fixed {}
 impl sealed::Sealed for Dynamic {}
 
-/// The length marker carried by length-preserving stream operations.
+/// A marker trait describing how a buffer or stream determines its length.
+///
+/// Operations such as [`Stream::map`] preserve the input marker, either [`Fixed`] or [`Dynamic`].
 pub trait Length: sealed::Sealed + Copy + 'static {
     #[doc(hidden)]
     const DYNAMIC: bool;
@@ -56,7 +65,9 @@ impl Length for Dynamic {
     const DYNAMIC: bool = true;
 }
 
-/// A GPU buffer shared by its handles and compiled graphs.
+/// A typed allocation in GPU memory.
+///
+/// Cloned handles and compiled graphs share the same allocation.
 ///
 /// `Buffer<bool>` stores 32 flags per GPU word, starting with the least significant bit.
 /// Lengths, indices and host slices always refer to individual flags.
@@ -248,13 +259,19 @@ impl<T: StorageType, L: Length> Buffer<T, L> {
     /// ```
     /// # fn main() -> anyhow::Result<()> {
     /// use pleasant::{Buffer, Gpu};
+    ///
     /// let gpu = Gpu::new()?;
     /// let input = Buffer::from_slice(&gpu, &[1u32, 2])?;
+    ///
     /// let graph = input.iter().map(|x| x + 1).compile()?;
+    ///
     /// let output = graph.run()?;
+    ///
     /// assert_eq!(output.to_vec()?, [2, 3]);
+    ///
     /// input.copy_from_slice(&[4, 5])?;
     /// let output = graph.run()?;
+    ///
     /// assert_eq!(output.to_vec()?, [5, 6]);
     /// # Ok(())
     /// # }

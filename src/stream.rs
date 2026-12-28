@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use std::{cell::OnceCell, marker::PhantomData, rc::Rc};
 
-/// A lazy computation over one or more input buffers.
+/// A lazy sequence of parallel operations on GPU-resident data.
 ///
 /// An extension trait can work with any input shape that yields the same element type.
 ///
@@ -30,12 +30,15 @@ use std::{cell::OnceCell, marker::PhantomData, rc::Rc};
 /// let gpu = Gpu::new()?;
 /// let a = Buffer::from_slice(&gpu, &[2.0f32, 4.0, 6.0])?;
 /// let b = Buffer::from_slice(&gpu, &[1.0f32, 2.0, 3.0])?;
+///
 /// let graph = a.iter()
 ///     .zip(&b.iter())
 ///     .map(|(x, y)| x - y)
 ///     .running_energy()
 ///     .compile()?;
+///
 /// let energy = graph.run()?;
+///
 /// assert_eq!(energy.to_vec()?, [1.0, 5.0, 14.0]);
 /// # Ok(())
 /// # }
@@ -64,10 +67,17 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     /// ```
     /// # fn main() -> anyhow::Result<()> {
     /// use pleasant::{Buffer, Gpu};
+    ///
     /// let gpu = Gpu::new()?;
     /// let input = Buffer::from_slice(&gpu, &[3u32, 1, 2])?;
-    /// let graph = input.iter().enumerate().map(|(i, x)| i + x).compile()?;
+    ///
+    /// let graph = input.iter()
+    ///     .enumerate()
+    ///     .map(|(i, x)| i + x)
+    ///     .compile()?;
+    ///
     /// let output = graph.run()?;
+    ///
     /// assert_eq!(output.to_vec()?, [3, 2, 4]);
     /// # Ok(())
     /// # }
@@ -87,17 +97,21 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     /// ```
     /// use pleasant::{Buffer, Gpu};
     /// # fn main() -> anyhow::Result<()> {
+    ///
     /// let gpu = Gpu::new()?;
     /// let values = Buffer::from_slice(&gpu, &[2u32, 4, 6])?;
     /// let weights = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
     /// let offsets = Buffer::from_slice(&gpu, &[10u32, 20])?;
+    ///
     /// let graph = values.iter()
     ///     .zip(&weights.iter())
     ///     .enumerate()
     ///     .with_buffer(&offsets)
     ///     .map(|((i, (x, w)), table)| x * w + table.get(i).unwrap_or(0u32))
     ///     .compile()?;
+    ///
     /// let output = graph.run()?;
+    ///
     /// assert_eq!(output.to_vec()?, [12, 28, 18]);
     /// # Ok(())
     /// # }
@@ -127,12 +141,18 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     /// ```
     /// # fn main() -> anyhow::Result<()> {
     /// use pleasant::{Buffer, Gpu};
+    ///
     /// let gpu = Gpu::new()?;
     /// let indices = Buffer::from_slice(&gpu, &[1u32, 0, 5])?;
     /// let values = Buffer::from_slice(&gpu, &[2.0f32, 4.0])?;
-    /// let graph = indices.iter().with_buffer(&values)
-    ///     .map(|(i, table)| table.get(i).unwrap_or(-1.0f32)).compile()?;
+    ///
+    /// let graph = indices.iter()
+    ///     .with_buffer(&values)
+    ///     .map(|(i, table)| table.get(i).unwrap_or(-1.0f32))
+    ///     .compile()?;
+    ///
     /// let output = graph.run()?;
+    ///
     /// assert_eq!(output.to_vec()?, [4.0, 2.0, -1.0]);
     /// # Ok(())
     /// # }
@@ -140,14 +160,18 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     ///
     /// ```compile_fail
     /// use pleasant::Buffer;
+    ///
     /// fn check(input: &Buffer<i32>, table: &Buffer<u32>) {
+    ///     // buffer indices must be u32, but i is i32
     ///     let _ = input.iter().with_buffer(table).map(|(i, b)| b.get(i).unwrap_or(0u32));
     /// }
     /// ```
     ///
     /// ```compile_fail
     /// use pleasant::Buffer;
+    ///
     /// fn check(input: &Buffer<u32>, table: &Buffer<f32>) {
+    ///     // the fallback must match the table element type, f32
     ///     let _ = input.iter().with_buffer(table).map(|(i, b)| b.get(i).unwrap_or(0u32));
     /// }
     /// ```
@@ -218,11 +242,17 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     /// ```
     /// # fn main() -> anyhow::Result<()> {
     /// use pleasant::{Buffer, Gpu};
+    ///
     /// let gpu = Gpu::new()?;
     /// let input = Buffer::from_slice(&gpu, &[3u32, 1, 2])?;
-    /// let graph = input.iter().map(|x| (x, [x, x * x]))
-    ///     .map(|(x, [_, square])| x + square).compile()?;
+    ///
+    /// let graph = input.iter()
+    ///     .map(|x| (x, [x, x * x]))
+    ///     .map(|(x, [_, square])| x + square)
+    ///     .compile()?;
+    ///
     /// let output = graph.run()?;
+    ///
     /// assert_eq!(output.to_vec()?, [12, 2, 6]);
     /// # Ok(())
     /// # }
@@ -245,7 +275,11 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     ///
     /// let gpu = Gpu::new()?;
     /// let values = Buffer::from_slice(&gpu, &[1u32, 20, 3, 40])?;
-    /// let graph = values.iter().filter(|x| x.gt(10)).map(|x| x * 2).compile()?;
+    ///
+    /// let graph = values.iter()
+    ///     .filter(|x| x.gt(10))
+    ///     .map(|x| x * 2)
+    ///     .compile()?;
     ///
     /// assert_eq!(graph.run()?.to_vec()?, [40, 80]);
     ///
@@ -264,6 +298,7 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     ///
     /// let gpu = Gpu::new()?;
     /// let flags = Buffer::from_slice(&gpu, &[false, true, true])?;
+    ///
     /// let graph = flags.iter()
     ///     .enumerate()
     ///     .filter(|(_, flag)| flag)
@@ -308,6 +343,7 @@ impl<'a, A: StorageType, B: StorageType, L: Length> Stream<'a, (A, B), L> {
     ///
     /// let gpu = Gpu::new()?;
     /// let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
+    ///
     /// let (values, flags) = input.iter().map(|x| (x * 2, x.gt(1))).unzip();
     /// let graph = (values, flags).compile()?;
     ///
@@ -370,9 +406,14 @@ impl<'a, T: StorageType + Integer, L: Length> Stream<'a, T, L> {
     /// ```
     /// # fn main() -> anyhow::Result<()> {
     /// use pleasant::{Buffer, Gpu, monoid::SumU32};
+    ///
     /// let gpu = Gpu::new()?;
     /// let bytes = Buffer::from_slice(&gpu, &[200u8, 100])?;
-    /// let graph = bytes.iter().cast::<u32>().reduce(SumU32).compile()?;
+    ///
+    /// let graph = bytes.iter().cast::<u32>()
+    ///     .reduce(SumU32)
+    ///     .compile()?;
+    ///
     /// assert_eq!(graph.run()?.to_vec()?, [300]);
     /// # Ok(())
     /// # }
@@ -380,12 +421,14 @@ impl<'a, T: StorageType + Integer, L: Length> Stream<'a, T, L> {
     ///
     /// ```compile_fail,E0277
     /// fn invalid(input: &pleasant::Buffer<u32>) {
+    ///     // the destination type of Stream::cast must be an integer
     ///     let _ = input.iter().cast::<f32>();
     /// }
     /// ```
     ///
     /// ```compile_fail,E0599
     /// fn invalid(input: &pleasant::Buffer<f32>) {
+    ///     // the source type of Expr::cast must be an integer
     ///     let _ = input.iter().map(|x| x.cast::<u32>());
     /// }
     /// ```
@@ -430,10 +473,14 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     /// ```
     /// # fn main() -> anyhow::Result<()> {
     /// use pleasant::{Buffer, Gpu};
+    ///
     /// let gpu = Gpu::new()?;
     /// let input = Buffer::from_slice(&gpu, &[3u32, 1, 2])?;
+    ///
     /// let graph = input.iter().map(|x| x * 2).compile()?;
+    ///
     /// let output = graph.run()?;
+    ///
     /// assert_eq!(output.to_vec()?, [6, 2, 4]);
     /// # Ok(())
     /// # }
@@ -449,6 +496,7 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     /// let input = Buffer::from_slice(&gpu, &[1u32, 34, 2])?;
     ///
     /// let graph = input.iter().map(|x| x.eq(34)).compile()?;
+    ///
     /// let flags: Buffer<bool> = graph.run()?;
     ///
     /// assert_eq!(flags.to_vec()?, [false, true, false]);
@@ -458,7 +506,9 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     ///
     /// ```compile_fail
     /// use pleasant::Buffer;
+    ///
     /// fn check(input: &Buffer<u32>) {
+    ///     // a tuple cannot be stored as a buffer element
     ///     let _ = input.iter().map(|x| (x, x)).compile();
     /// }
     /// ```
@@ -500,11 +550,15 @@ impl<O: StorageType> Stream<'_, O> {
     /// ```
     /// # fn main() -> anyhow::Result<()> {
     /// use pleasant::{Buffer, Gpu};
+    ///
     /// let gpu = Gpu::new()?;
     /// let input = Buffer::from_slice(&gpu, &[1u32, 2])?;
     /// let output = Buffer::from_slice(&gpu, &[0u32, 0])?;
+    ///
     /// let graph = input.iter().map(|x| x * 2).compile_into(&output)?;
+    ///
     /// graph.run()?;
+    ///
     /// assert_eq!(output.to_vec()?, [2, 4]);
     /// # Ok(())
     /// # }
@@ -512,13 +566,16 @@ impl<O: StorageType> Stream<'_, O> {
     ///
     /// ```compile_fail
     /// use pleasant::Buffer;
+    ///
     /// fn check(input: &Buffer<u32>, output: &Buffer<f32>) {
+    ///     // the output buffer must hold u32 values to match the stream
     ///     let _ = input.iter().compile_into(output);
     /// }
     /// ```
     ///
     /// ```compile_fail,E0599
     /// fn store(input: pleasant::Stream<'_, u32, pleasant::Dynamic>, output: &pleasant::Buffer<u32>) {
+    ///     // only fixed-length streams support compile_into
     ///     let _ = input.compile_into(output);
     /// }
     /// ```
@@ -529,7 +586,9 @@ impl<O: StorageType> Stream<'_, O> {
     }
 }
 
-/// Compiles two to twelve streams together, sharing work across outputs.
+/// Compiles multiple streams into a single compute graph.
+///
+/// Accepts tuples of two to twelve streams.
 ///
 /// Branches derived from the same scan, reduction, or search reuse its result.
 /// Here a single scan supplies both the start offsets and the input to the
@@ -541,11 +600,13 @@ impl<O: StorageType> Stream<'_, O> {
 /// # fn main() -> anyhow::Result<()> {
 /// # let gpu = Gpu::new()?;
 /// let lengths = Buffer::from_slice(&gpu, &[3u32, 1, 4])?;
+///
 /// let starts = lengths.iter().exclusive_prefix_scan(SumU32);
 /// let ends = starts.zip(&lengths.iter()).map(|(start, len)| start + len);
 /// let graph = (starts, ends).compile()?;
 ///
 /// let (starts, ends) = graph.run()?;
+///
 /// assert_eq!(starts.to_vec()?, [0, 3, 4]);
 /// assert_eq!(ends.to_vec()?, [3, 4, 8]);
 /// # Ok(())
@@ -606,10 +667,16 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     /// ```
     /// # fn main() -> anyhow::Result<()> {
     /// use pleasant::{Buffer, Gpu};
+    ///
     /// let gpu = Gpu::new()?;
     /// let input = Buffer::from_slice(&gpu, &[3u32, 1, 2])?;
-    /// let graph = input.iter().find_previous(pleasant::monoid::MinU32, |a, b| a.lt(b)).compile()?;
+    ///
+    /// let graph = input.iter()
+    ///     .find_previous(pleasant::monoid::MinU32, |a, b| a.lt(b))
+    ///     .compile()?;
+    ///
     /// let output = graph.run()?;
+    ///
     /// assert_eq!(output.to_vec()?, [u32::MAX, u32::MAX, 1]);
     /// # Ok(())
     /// # }
@@ -617,7 +684,9 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     ///
     /// ```compile_fail
     /// use pleasant::Buffer;
+    ///
     /// fn check(input: &Buffer<u32>) {
+    ///     // the predicate must return a boolean expression, but a + b produces u32
     ///     let _ = input.iter().find_previous(pleasant::monoid::MinU32, |a, b| a + b);
     /// }
     /// ```
@@ -641,6 +710,7 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     ///
     /// let gpu = Gpu::new()?;
     /// let input = Buffer::from_slice(&gpu, &[1i32, 3, 2, 4])?;
+    ///
     /// let graph = input.iter()
     ///     .find_previous_if(MinI32, |x| x.gt(2), |a, b| a.lt(b))
     ///     .compile()?;
@@ -666,10 +736,17 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     /// ```
     /// # fn main() -> anyhow::Result<()> {
     /// use pleasant::{Buffer, Gpu};
+    ///
     /// let gpu = Gpu::new()?;
     /// let input = Buffer::from_slice(&gpu, &[3u32, 1, 2])?;
-    /// let graph = input.iter().map(|x| x * 2).reduce(pleasant::monoid::SumU32).compile()?;
+    ///
+    /// let graph = input.iter()
+    ///     .map(|x| x * 2)
+    ///     .reduce(pleasant::monoid::SumU32)
+    ///     .compile()?;
+    ///
     /// let output = graph.run()?;
+    ///
     /// assert_eq!(output.to_vec()?, [12]);
     /// # Ok(())
     /// # }
@@ -677,7 +754,9 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     ///
     /// ```compile_fail
     /// use pleasant::Buffer;
+    ///
     /// fn check(input: &Buffer<f32>) {
+    ///     // the stream contains f32 values, but BitOrU32 expects u32
     ///     let _ = input.iter().reduce(pleasant::monoid::BitOrU32);
     /// }
     /// ```
@@ -693,10 +772,16 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     /// ```
     /// # fn main() -> anyhow::Result<()> {
     /// use pleasant::{Buffer, Gpu};
+    ///
     /// let gpu = Gpu::new()?;
     /// let input = Buffer::from_slice(&gpu, &[3u32, 1, 2])?;
-    /// let graph = input.iter().inclusive_prefix_scan(pleasant::monoid::SumU32).compile()?;
+    ///
+    /// let graph = input.iter()
+    ///     .inclusive_prefix_scan(pleasant::monoid::SumU32)
+    ///     .compile()?;
+    ///
     /// let output = graph.run()?;
+    ///
     /// assert_eq!(output.to_vec()?, [3, 4, 6]);
     /// # Ok(())
     /// # }
@@ -713,10 +798,16 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     /// ```
     /// # fn main() -> anyhow::Result<()> {
     /// use pleasant::{Buffer, Gpu};
+    ///
     /// let gpu = Gpu::new()?;
     /// let input = Buffer::from_slice(&gpu, &[3u32, 1, 2])?;
-    /// let graph = input.iter().exclusive_prefix_scan(pleasant::monoid::SumU32).compile()?;
+    ///
+    /// let graph = input.iter()
+    ///     .exclusive_prefix_scan(pleasant::monoid::SumU32)
+    ///     .compile()?;
+    ///
     /// let output = graph.run()?;
+    ///
     /// assert_eq!(output.to_vec()?, [0, 3, 4]);
     /// # Ok(())
     /// # }
@@ -724,7 +815,9 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     ///
     /// ```compile_fail
     /// use pleasant::Buffer;
+    ///
     /// fn check(input: &Buffer<f32>) {
+    ///     // the stream contains f32 values, but BitXorU32 expects u32
     ///     let _ = input.iter().exclusive_prefix_scan(pleasant::monoid::BitXorU32);
     /// }
     /// ```

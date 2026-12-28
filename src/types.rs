@@ -1,6 +1,7 @@
 use crate::ir::{Graph, Lit, NodeId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(missing_docs, reason = "internal GpuStruct derive support")]
 pub enum Type {
     Bool,
     U8,
@@ -29,6 +30,7 @@ impl Numeric for u16 {}
 impl StorageType for u8 {}
 impl StorageType for u16 {}
 
+#[allow(missing_docs, reason = "internal GpuStruct derive support")]
 pub trait GpuType: Copy + 'static {
     const TYPE: Type;
     type Fields<'a>: Copy;
@@ -36,6 +38,7 @@ pub trait GpuType: Copy + 'static {
     fn fields(graph: &Graph, id: NodeId) -> Self::Fields<'_>;
 }
 
+#[allow(missing_docs, reason = "internal GpuStruct derive support")]
 pub trait Struct: GpuType {}
 
 macro_rules! scalars {
@@ -60,6 +63,7 @@ mod sealed {
     impl Word for f32 {}
 }
 
+#[allow(missing_docs, reason = "internal GpuStruct derive support")]
 pub trait StructField: StorageType + sealed::Word {}
 
 impl<T: StorageType + sealed::Word> StructField for T {}
@@ -80,7 +84,9 @@ pub trait Signed: Numeric {}
 impl Signed for i32 {}
 impl Signed for f32 {}
 
-/// A buffer element that can also be embedded as a shader literal.
+/// A type that can be stored in a GPU buffer.
+///
+/// Values of this type can also be embedded as shader literals.
 ///
 /// ```no_run
 /// use pleasant::{Buffer, ComputeGraph, Monoid, StorageType};

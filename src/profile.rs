@@ -11,7 +11,7 @@ use std::{
 };
 use wgpu::BufferUsages;
 
-/// Measurements for one completed graph submission.
+/// Performance measurements for a single graph execution.
 #[derive(Clone, Debug)]
 pub struct Profile {
     /// Encoding, submission and waiting for completion.
@@ -21,16 +21,23 @@ pub struct Profile {
     pub stages: Vec<StageProfile>,
 }
 
-/// One compiled operation, including any fused expressions.
+/// Performance measurements for a single stage of a compute graph.
+///
+/// A stage includes the compiled operation and any expressions fused into it.
 #[derive(Clone, Debug)]
 pub struct StageProfile {
+    /// The name of the compiled operation.
     pub name: &'static str,
+    /// Compute dispatches in execution order, empty for copy-only stages.
     pub dispatches: Vec<DispatchProfile>,
 }
 
-/// A compute dispatch timed at its pass boundaries.
+/// Performance measurements for a single compute dispatch.
+///
+/// GPU timestamps are sampled at the compute pass boundaries.
 #[derive(Clone, Debug)]
 pub struct DispatchProfile {
+    /// The name of the compute dispatch.
     pub name: &'static str,
     /// Unavailable for missing, unsupported or reversed timestamps.
     pub gpu_time: Option<Duration>,
@@ -50,6 +57,7 @@ impl Profile {
         total(self.stages.iter().flat_map(|stage| &stage.dispatches))
     }
 
+    /// Returns the total number of compute dispatches across all stages.
     pub fn dispatch_count(&self) -> usize {
         self.stages.iter().map(|stage| stage.dispatches.len()).sum()
     }

@@ -7,6 +7,8 @@ edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/friendlymatthew/pleasant"
 readme = "README.md"
+keywords = ["gpu", "wgpu", "parallel", "compute", "iterators"]
+categories = ["concurrency", "algorithms"]
 
 [dependencies]
 pleasant-derive = { version = "0.1.0", path = "pleasant-derive" }

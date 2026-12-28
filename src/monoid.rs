@@ -28,6 +28,7 @@
 //! use pleasant::{Buffer, monoid::SumI32};
 //!
 //! fn invalid(values: &Buffer<u32>) {
+//!     // the buffer holds u32 values, but SumI32 expects i32 elements
 //!     let _ = values.iter().reduce(SumI32);
 //! }
 //! ```
@@ -43,7 +44,7 @@ use crate::{
     wgsl,
 };
 
-/// An associative operation with a two-sided identity.
+/// An associative binary operation with a two-sided identity element.
 ///
 /// The GPU can combine adjacent chunks independently. Regrouping operands must
 /// preserve the result, so `(a • b) • c` must equal `a • (b • c)`. The operation
@@ -100,8 +101,9 @@ impl<T: StorageType> SymbolicMonoid<T> {
 }
 
 macro_rules! impl_monoids {
-    (|$lhs:ident, $rhs:ident| $body:expr, $($name:ident: $ty:ty => $identity:expr),+ $(,)?) => {
+    ($operation:literal, |$lhs:ident, $rhs:ident| $body:expr, $($name:ident: $ty:ty => $identity:expr),+ $(,)?) => {
         $(
+            #[doc = concat!($operation, " on `", stringify!($ty), "` with identity `", stringify!($identity), "`.")]
             #[derive(Debug, Clone, Copy, Default)]
             pub struct $name;
 
@@ -120,7 +122,7 @@ macro_rules! impl_monoids {
     };
 }
 
-impl_monoids!(|a, b| a + b,
+impl_monoids!("Addition", |a, b| a + b,
     SumU8: u8 => 0,
     SumU16: u16 => 0,
     SumU32: u32 => 0,
@@ -128,7 +130,7 @@ impl_monoids!(|a, b| a + b,
     SumF32: f32 => 0.0,
 );
 
-impl_monoids!(|a, b| a * b,
+impl_monoids!("Multiplication", |a, b| a * b,
     ProductU8: u8 => 1,
     ProductU16: u16 => 1,
     ProductU32: u32 => 1,
@@ -136,7 +138,7 @@ impl_monoids!(|a, b| a * b,
     ProductF32: f32 => 1.0,
 );
 
-impl_monoids!(|a, b| a.min(b),
+impl_monoids!("Minimum", |a, b| a.min(b),
     MinU8: u8 => u8::MAX,
     MinU16: u16 => u16::MAX,
     MinU32: u32 => u32::MAX,
@@ -144,7 +146,7 @@ impl_monoids!(|a, b| a.min(b),
     MinF32: f32 => f32::INFINITY,
 );
 
-impl_monoids!(|a, b| a.max(b),
+impl_monoids!("Maximum", |a, b| a.max(b),
     MaxU8: u8 => u8::MIN,
     MaxU16: u16 => u16::MIN,
     MaxU32: u32 => u32::MIN,
@@ -152,21 +154,21 @@ impl_monoids!(|a, b| a.max(b),
     MaxF32: f32 => f32::NEG_INFINITY,
 );
 
-impl_monoids!(|a, b| a & b,
+impl_monoids!("Bitwise AND", |a, b| a & b,
     BitAndU8: u8 => !0,
     BitAndU16: u16 => !0,
     BitAndU32: u32 => !0,
     BitAndI32: i32 => !0,
 );
 
-impl_monoids!(|a, b| a | b,
+impl_monoids!("Bitwise OR", |a, b| a | b,
     BitOrU8: u8 => 0,
     BitOrU16: u16 => 0,
     BitOrU32: u32 => 0,
     BitOrI32: i32 => 0,
 );
 
-impl_monoids!(|a, b| a ^ b,
+impl_monoids!("Bitwise XOR", |a, b| a ^ b,
     BitXorU8: u8 => 0,
     BitXorU16: u16 => 0,
     BitXorU32: u32 => 0,

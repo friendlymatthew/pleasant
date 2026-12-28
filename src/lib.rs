@@ -1,4 +1,5 @@
 #![doc = include_str!("../docs/overview.md")]
+#![deny(missing_docs)]
 #![allow(clippy::nursery)]
 
 #[cfg(test)]
@@ -69,17 +70,20 @@ pub use types::StorageType;
 /// ```
 ///
 /// ```compile_fail
+/// // this struct is missing the #[repr(C)] required by GpuStruct
 /// #[derive(Clone, Copy, pleasant::GpuStruct)]
 /// struct MissingLayout { x: f32 }
 /// ```
 ///
 /// ```compile_fail
+/// // the u8 field x is unsupported by GpuStruct
 /// #[derive(Clone, Copy, pleasant::GpuStruct)]
 /// #[repr(C)]
 /// struct Unsupported { x: u8, y: u32 }
 /// ```
 ///
 /// ```compile_fail
+/// // the alignment modifier is unsupported by GpuStruct
 /// #[derive(Clone, Copy, pleasant::GpuStruct)]
 /// #[repr(C, align(16))]
 /// struct Padded { x: u32 }

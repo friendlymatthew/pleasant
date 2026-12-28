@@ -5,7 +5,7 @@ use crate::{
     types::{GpuType, Integer, Numeric, Signed},
 };
 
-/// A symbolic GPU value of type `T`.
+/// A symbolic representation of a value in a GPU computation.
 ///
 /// Arithmetic accepts expressions and literals of the same numeric type.
 ///
@@ -21,6 +21,7 @@ use crate::{
 /// ```compile_fail,E0277
 /// # use pleasant::Stream;
 /// fn check(a: Stream<'_, u32>, b: Stream<'_, i32>) {
+///     // addition requires matching types, but x is u32 and y is i32
 ///     let _ = a.zip(&b).map(|(x, y)| x + y);
 /// }
 /// ```
@@ -30,6 +31,7 @@ use crate::{
 /// ```compile_fail,E0277
 /// # use pleasant::Stream;
 /// fn check(a: Stream<'_, u32>) {
+///     // the f32 literal cannot be added to a u32 expression
 ///     let _ = a.map(|x| x + 1.0f32);
 /// }
 /// ```
@@ -39,6 +41,7 @@ use crate::{
 /// ```compile_fail,E0277
 /// # use pleasant::Stream;
 /// fn check(a: Stream<'_, i32>, b: Stream<'_, u32>) {
+///     // bitwise OR requires matching types, but x is i32 and y is u32
 ///     let _ = a.zip(&b).map(|(x, y)| x | y);
 /// }
 /// ```
@@ -57,6 +60,7 @@ use crate::{
 /// ```compile_fail,E0277
 /// # use pleasant::Stream;
 /// fn check(a: Stream<'_, bool>) {
+///     // the right operand of a boolean AND must also be boolean
 ///     let _ = a.map(|flag| flag & 1u32);
 /// }
 /// ```
@@ -66,6 +70,7 @@ use crate::{
 /// ```compile_fail,E0369
 /// # use pleasant::Stream;
 /// fn check(a: Stream<'_, bool>) {
+///     // boolean expressions do not implement addition
 ///     let _ = a.map(|flag| flag + flag);
 /// }
 /// ```
@@ -75,6 +80,7 @@ use crate::{
 /// ```compile_fail,E0369
 /// # use pleasant::Stream;
 /// fn check(a: Stream<'_, f32>) {
+///     // bitwise AND is undefined for f32 expressions
 ///     let _ = a.map(|x| x & x);
 /// }
 /// ```
@@ -83,6 +89,7 @@ use crate::{
 ///
 /// ```compile_fail,E0277
 /// # use pleasant::Stream;
+/// // u64 is not a supported stream element type
 /// fn check(a: Stream<'_, u64>) {
 ///     let _ = a;
 /// }
@@ -93,6 +100,7 @@ use crate::{
 /// ```compile_fail,E0277
 /// # use pleasant::Stream;
 /// fn check(a: Stream<'_, i32>) {
+///     // the shift count must be u32, even when the value is i32
 ///     let _ = a.map(|x| x >> 1i32);
 /// }
 /// ```
@@ -193,6 +201,7 @@ impl<'a, T: GpuType> Expr<'a, T> {
 /// ```compile_fail,E0600
 /// # use pleasant::Stream;
 /// fn check(a: Stream<'_, u32>) {
+///     // the unary minus operator requires a signed type
 ///     let _ = a.map(|x| -x);
 /// }
 /// ```
@@ -233,6 +242,7 @@ impl<'a, T: Integer> Expr<'a, T> {
     ///
     /// ```compile_fail,E0277
     /// fn invalid(input: pleasant::Expr<'_, u32>) {
+    ///     // the cast destination must be an integer type, which excludes bool
     ///     let _ = input.cast::<bool>();
     /// }
     /// ```
@@ -249,6 +259,7 @@ impl<'a, T: Integer> Expr<'a, T> {
 /// ```compile_fail,E0599
 /// # use pleasant::Stream;
 /// fn check(a: Stream<'_, f32>) {
+///     // count_ones is only available on integer expressions
 ///     let _ = a.map(|x| x.count_ones());
 /// }
 /// ```
@@ -283,6 +294,7 @@ impl<'a> Expr<'a, bool> {
     /// # fn main() -> anyhow::Result<()> {
     /// let gpu = Gpu::new()?;
     /// let input = Buffer::from_slice(&gpu, &[-3i32, 0, 5])?;
+    ///
     /// let graph = input.iter()
     ///     .map(|x| x.lt(0).select(0, x))
     ///     .compile()?;
@@ -312,6 +324,7 @@ impl<'a, T: Numeric> Expr<'a, T> {
     /// ```compile_fail,E0277
     /// # use pleasant::Stream;
     /// fn check(a: Stream<'_, f32>) {
+    ///     // the argument to min must match the f32 expression
     ///     let _ = a.map(|x| x.min(1u32));
     /// }
     /// ```
@@ -352,6 +365,7 @@ pub trait IntoExpr<'a, T: GpuType> {
         None
     }
 
+    #[allow(missing_docs, reason = "internal GpuStruct derive support")]
     fn into_expr(self, graph: &'a Graph) -> Expr<'a, T>;
 }
 

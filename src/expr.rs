@@ -285,7 +285,62 @@ impl<'a, T: Integer> Expr<'a, T> {
     }
 }
 
+/// A conditional expression waiting for its false branch. See [`Expr::then`].
+#[must_use = "finish the conditional with .otherwise(value)"]
+#[derive(Clone, Copy)]
+pub struct Then<'a, T: GpuType> {
+    condition: Expr<'a, bool>,
+    accept: Expr<'a, T>,
+}
+
+impl<'a, T: GpuType> Then<'a, T> {
+    /// Supplies the value to use when the condition is false.
+    ///
+    /// Both branches must have the same GPU type.
+    ///
+    /// ```compile_fail
+    /// use pleasant::Expr;
+    /// fn mismatched(x: Expr<'_, i32>) {
+    ///     let _ = x.lt(0).then(x).otherwise(0.0f32);
+    /// }
+    /// ```
+    pub fn otherwise(self, reject: impl IntoExpr<'a, T>) -> Expr<'a, T> {
+        let graph = self.condition.graph;
+        let reject = reject.into_expr(graph);
+
+        Expr::new(
+            graph,
+            graph.select(T::TYPE, self.condition.id, self.accept.id, reject.id),
+        )
+    }
+}
+
 impl<'a> Expr<'a, bool> {
+    /// Supplies the value to use when this condition is true.
+    ///
+    /// Finish with [`otherwise`](Then::otherwise). Both branches are evaluated
+    /// eagerly, just like [`select`](Self::select).
+    ///
+    /// ```
+    /// use pleasant::{Buffer, Gpu};
+    ///
+    /// # fn main() -> anyhow::Result<()> {
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[-3i32, 0, 9, 10, 15])?;
+    /// let graph = input.iter()
+    ///     .map(|x| x.lt(10).then(x).otherwise(10))
+    ///     .compile()?;
+    /// assert_eq!(graph.run()?.to_vec()?, [-3, 0, 9, 10, 10]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn then<T: GpuType>(self, accept: impl IntoExpr<'a, T>) -> Then<'a, T> {
+        Then {
+            condition: self,
+            accept: accept.into_expr(self.graph),
+        }
+    }
+
     /// Returns `accept` if the condition is true and `reject` otherwise.
     ///
     /// ```
@@ -308,13 +363,7 @@ impl<'a> Expr<'a, bool> {
         accept: impl IntoExpr<'a, T>,
         reject: impl IntoExpr<'a, T>,
     ) -> Expr<'a, T> {
-        let accept = accept.into_expr(self.graph);
-        let reject = reject.into_expr(self.graph);
-
-        Expr::new(
-            self.graph,
-            self.graph.select(T::TYPE, self.id, accept.id, reject.id),
-        )
+        self.then(accept).otherwise(reject)
     }
 }
 
@@ -482,6 +531,31 @@ mod tests {
                 node: Node::Arg(0),
             }
         );
+    }
+
+    #[test]
+    fn then_otherwise_preserves_branch_order_and_infers_literal_types() {
+        let graph = Graph::new();
+        let x = graph.input::<u8>(0);
+        let condition = x.lt(10);
+        let result = condition.then(0).otherwise(x);
+
+        let Node::Select {
+            cond,
+            accept,
+            reject,
+        } = graph.get_node(result.id).node
+        else {
+            panic!("expected a select");
+        };
+
+        assert_eq!(cond, condition.id);
+        assert_eq!(graph.get_node(accept).ty, Type::U8);
+        assert_eq!(graph.get_node(accept).node, Node::Lit(0u8.into()));
+        assert_eq!(reject, x.id);
+
+        let label = condition.then(1u32).otherwise(2);
+        assert_eq!(graph.get_node(label.id).ty, Type::U32);
     }
 
     #[test]

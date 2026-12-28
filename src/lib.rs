@@ -32,7 +32,7 @@ use expression::Expression;
 
 pub use buffer::{Buffer, Dynamic, Fixed, Length};
 pub use buffer_expr::{BufferExpr, OptionExpr};
-pub use expr::Expr;
+pub use expr::{Expr, Then};
 pub use gpu::Gpu;
 pub use graph::ComputeGraph;
 pub use monoid::Monoid;

@@ -2,7 +2,7 @@ use super::emit_type;
 use crate::{layout::KernelLayout, types::Type};
 use std::fmt::Write;
 
-fn storage_type(ty: Type) -> String {
+pub(super) fn storage_type(ty: Type) -> String {
     if ty == Type::Bool {
         "u32".into()
     } else {
@@ -126,16 +126,26 @@ pub(super) fn lanes(ty: Type) -> u32 {
     32 / ty.packed_bits().unwrap_or(32)
 }
 
-// pack block summaries held in workgroup memory
+// naga 31.0.1 gives workgroup bool arrays a one-byte stride
+//
+// todo: remove the u32 scratch workaround once we require a naga release
+// that includes https://github.com/gfx-rs/wgpu/pull/11132
+pub(super) fn scratch_combine(ty: Type, left: &str, right: &str) -> String {
+    let bits = ty.packed_bits().unwrap_or(32);
+    let left = unpack(bits, format!("scratch[{left}]"));
+    let right = unpack(bits, format!("scratch[{right}]"));
+
+    pack(bits, &format!("combine({left}, {right})"))
+}
+
+// boolean scratch entries are already zero or one
 pub(super) fn summaries(ty: Type, stride: u32, base: u32) -> String {
     let bits = ty.packed_bits().unwrap_or(32);
 
     (0..lanes(ty))
         .map(|slot| {
             let index = slot * stride + base;
-            let value = pack(bits, &format!("scratch[{index}]"));
-
-            format!("({value} << {}u)", slot * bits)
+            format!("(scratch[{index}] << {}u)", slot * bits)
         })
         .collect::<Vec<_>>()
         .join(" | ")

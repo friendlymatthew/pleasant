@@ -474,6 +474,28 @@ mod tests {
     }
 
     #[test]
+    fn packed_boolean_kernels_use_u32_scratch() {
+        let flags = Expression::<bool>::new();
+        let bindings = || vec![InputBinding::Element(Type::Bool)];
+        let [inclusive, totals, _] = flags.inclusive_prefix_scan(Any).kernels(bindings());
+        let [exclusive, _, _] = flags.exclusive_prefix_scan(Any).kernels(bindings());
+        let reduction = flags.reduce(Any);
+        let config = ReduceConfig::default();
+        let (_, summaries, _) = flags.find_previous(Any, |flag, _| flag).kernels(bindings());
+
+        for kernel in [
+            inclusive,
+            exclusive,
+            totals,
+            reduction.initial_kernel(config, bindings()),
+            reduction.partial_kernel(config),
+            summaries,
+        ] {
+            assert!(kernel.source.contains("var<workgroup> scratch: array<u32,"));
+        }
+    }
+
+    #[test]
     fn packed_search_crosses_summary_words() -> Result<()> {
         let gpu = Gpu::new()?;
         let mut data = vec![false; 4099];

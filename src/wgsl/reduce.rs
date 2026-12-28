@@ -36,13 +36,15 @@ pub(crate) fn emit_reduce<O: StorageType>(
     let (transform, value) = Transform::load(transform, &layout);
 
     let output = emit_type(O::TYPE);
+    let scratch_type = storage::storage_type(O::TYPE);
+    let lane_total = storage::pack(O::TYPE.packed_bits().unwrap_or(32), "acc");
     let identity = emit_literal(monoid.identity.into());
     let combine = monoid.combine_wgsl();
 
     let mut source = format!(
         r#"{bindings}
 
-var<workgroup> scratch: array<{output}, {workgroup_size}>;
+var<workgroup> scratch: array<{scratch_type}, {workgroup_size}>;
 
 {transform}{combine}
 fn identity() -> {output} {{
@@ -67,7 +69,7 @@ fn main(
         }}
     }}
 
-    scratch[lane] = acc;
+    scratch[lane] = {lane_total};
 "#
     );
 
@@ -104,13 +106,14 @@ fn emit_tree(
     };
     while stride < end {
         let mask = 2 * stride - 1;
+        let merge = storage::scratch_combine(ty, "lane", &format!("lane + {stride}u"));
 
         writeln!(
             source,
             r#"
     workgroupBarrier();
     if (lane & {mask}u) == 0u {{
-        scratch[lane] = combine(scratch[lane], scratch[lane + {stride}u]);
+        scratch[lane] = {merge};
     }}"#
         )
         .unwrap();

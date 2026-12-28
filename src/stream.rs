@@ -9,9 +9,9 @@ use crate::{
 use anyhow::{Result, ensure};
 use std::{cell::OnceCell, marker::PhantomData, rc::Rc};
 
-/// a lazy computation over one or more input buffers
+/// A lazy computation over one or more input buffers.
 ///
-/// an extension trait can work with any input shape that yields the same element type
+/// An extension trait can work with any input shape that yields the same element type.
 ///
 /// ```
 /// use pleasant::{Buffer, Gpu, Stream, monoid::SumF32};
@@ -59,7 +59,7 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
         }
     }
 
-    /// pair each value with its zero-based position without an extra dispatch
+    /// Pair each value with its zero-based position without an extra dispatch.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -79,10 +79,10 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
         Stream::new(self.gpu, self.inputs.clone(), self.expression.enumerate())
     }
 
-    /// pair two equal-length streams, fusing their pending expressions into the next kernel
-    /// compilation checks that both streams use the same gpu device and have equal lengths
-    /// dynamic streams must share the same gpu count source
-    /// shared sources with the same access mode reuse one binding
+    /// Pair two equal-length streams, fusing their pending expressions into the next kernel.
+    /// Compilation checks that both streams use the same GPU device and have equal lengths.
+    /// Dynamic streams must share the same GPU count source.
+    /// Shared sources with the same access mode reuse one binding.
     ///
     /// ```
     /// use pleasant::{Buffer, Gpu};
@@ -121,8 +121,8 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
         )
     }
 
-    /// make a buffer available for indexed reads alongside each value
-    /// the lookup buffer may have a different length from the stream
+    /// Make a buffer available for indexed reads alongside each value.
+    /// The lookup buffer may have a different length from the stream.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -162,12 +162,12 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
         self.with_lookup(Source::Buffer(&buffer.allocation))
     }
 
-    /// make a stream available for indexed reads, independent of its length
-    /// fixed lookups must be nonempty and dynamic lookups may have zero live elements
+    /// Make a stream available for indexed reads, independent of its length.
+    /// Fixed lookups must be nonempty and dynamic lookups may have zero live elements.
     ///
-    /// buffers and deferred operations reuse their existing storage
-    /// pending maps fuse into one materialization shared by all lookups of this stream
-    /// each compiled graph owns its intermediate buffers and refreshes them on every run
+    /// Buffers and deferred operations reuse their existing storage.
+    /// Pending maps fuse into one materialization shared by all lookups of this stream.
+    /// Each compiled graph owns its intermediate buffers and refreshes them on every run.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -209,7 +209,11 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
         Stream::new(self.gpu, inputs.into(), self.expression.with_buffer(slot))
     }
 
-    /// transform each element, keeping intermediate tuples and arrays in the shader
+    /// Transforms each element, keeping intermediate tuples and arrays in the shader.
+    ///
+    /// In `map(|x| x + 2)`, `x` is a symbolic [`Expr`]. The closure runs when
+    /// building the stream and records the addition. The GPU performs it when
+    /// the graph runs. Consecutive maps can share a shader.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -230,7 +234,10 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
         Stream::new(self.gpu, self.inputs.clone(), self.expression.map(f))
     }
 
-    /// retain matching elements in input order without reading the count on the host
+    /// Retains matching elements in input order.
+    ///
+    /// The resulting stream has [`Dynamic`] length. The GPU tracks the number
+    /// of matches so later operations can use it without a CPU readback.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -248,7 +255,8 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     /// # }
     /// ```
     ///
-    /// enumerate before filtering to keep original positions
+    /// Call [`enumerate`](Self::enumerate) before filtering to preserve input
+    /// positions. Calling it afterwards numbers the matches starting at zero.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -289,10 +297,10 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
 }
 
 impl<'a, A: StorageType, B: StorageType, L: Length> Stream<'a, (A, B), L> {
-    /// split a pair into two streams in one gpu dispatch
+    /// Split a pair into two streams in one GPU dispatch.
     ///
-    /// both outputs are written when either stream is used
-    /// compile the branches together to share the dispatch
+    /// Both outputs are written when either stream is used.
+    /// Compile the branches together to share the dispatch.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -323,10 +331,10 @@ impl<'a, A: StorageType, B: StorageType, L: Length> Stream<'a, (A, B), L> {
 }
 
 impl<'a, L: Length> Stream<'a, u32, L> {
-    /// read one value per index, preserving order and duplicates
+    /// Read one value per index, preserving order and duplicates.
     ///
-    /// fixed sources must be nonempty and out-of-bounds indices yield the fallback
-    /// indexed reads share the same materialization as [`Stream::with_stream`]
+    /// Fixed sources must be nonempty and out-of-bounds indices yield the fallback.
+    /// Indexed reads share the same materialization as [`Stream::with_stream`].
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -357,7 +365,7 @@ impl<'a, L: Length> Stream<'a, u32, L> {
 }
 
 impl<'a, T: StorageType + Integer, L: Length> Stream<'a, T, L> {
-    /// convert each integer inside the next shader without a separate dispatch
+    /// Convert each integer inside the next shader without a separate dispatch.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -417,7 +425,7 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
         Source::deferred(id, self.inputs.clone(), self.expression.clone())
     }
 
-    /// prepare this output in a fresh graph or use [`Compile`] to share work across outputs
+    /// Prepare this output in a fresh graph or use [`Compile`] to share work across outputs.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -431,7 +439,7 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     /// # }
     /// ```
     ///
-    /// predicates produce packed boolean buffers in the same dispatch
+    /// Predicates produce packed boolean buffers in the same dispatch.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -487,7 +495,7 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
 }
 
 impl<O: StorageType> Stream<'_, O> {
-    /// prepare a graph that writes into an existing output buffer distinct from all inputs
+    /// Prepare a graph that writes into an existing output buffer distinct from all inputs.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -521,27 +529,33 @@ impl<O: StorageType> Stream<'_, O> {
     }
 }
 
-/// compile two to twelve streams together and get their buffers in tuple order on each run
-/// branches derived from the same scan, reduction or search reuse its result
-/// each call prepares an independent graph
+/// Compiles two to twelve streams together, sharing work across outputs.
 ///
-/// ```
+/// Branches derived from the same scan, reduction, or search reuse its result.
+/// Here a single scan supplies both the start offsets and the input to the
+/// end-offset calculation.
+///
+/// ```rust
 /// use pleasant::{Buffer, Compile, Gpu, monoid::SumU32};
+///
 /// # fn main() -> anyhow::Result<()> {
-/// let gpu = Gpu::new()?;
-/// let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
-/// let sums = input.iter().inclusive_prefix_scan(SumU32);
-/// let branches = (sums.map(|x| x * 2), sums.map(|x| x + 1));
-/// let graph = branches.compile()?;
-/// let (double, next) = graph.run()?;
-/// assert_eq!(double.to_vec()?, [2, 6, 12]);
-/// assert_eq!(next.to_vec()?, [2, 4, 7]);
+/// # let gpu = Gpu::new()?;
+/// let lengths = Buffer::from_slice(&gpu, &[3u32, 1, 4])?;
+/// let starts = lengths.iter().exclusive_prefix_scan(SumU32);
+/// let ends = starts.zip(&lengths.iter()).map(|(start, len)| start + len);
+/// let graph = (starts, ends).compile()?;
+///
+/// let (starts, ends) = graph.run()?;
+/// assert_eq!(starts.to_vec()?, [0, 3, 4]);
+/// assert_eq!(ends.to_vec()?, [3, 4, 8]);
 /// # Ok(())
 /// # }
 /// ```
 pub trait Compile {
+    /// The output buffers in the same order as the input streams.
     type Output: Clone;
 
+    /// Builds an independent graph for this tuple of streams.
     fn compile(&self) -> Result<ComputeGraph<Self::Output>>;
 }
 
@@ -582,12 +596,12 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
         )
     }
 
-    /// return the nearest matching index strictly before each position, or `u32::MAX`
+    /// Return the nearest matching index strictly before each position, or `u32::MAX`.
     ///
-    /// the predicate receives a previous value or block summary and the current value
-    /// it must satisfy `p(combine(a, b), x) == (p(a, x) || p(b, x))`
-    /// for example, use [`crate::monoid::MinU32`] with `|prev, curr| prev.lt(curr)` to find
-    /// the nearest smaller value (the predicate law is required for correct results)
+    /// The predicate receives a previous value or block summary and the current value.
+    /// It must satisfy `p(combine(a, b), x) == (p(a, x) || p(b, x))`.
+    /// For example, use [`crate::monoid::MinU32`] with `|prev, curr| prev.lt(curr)` to find
+    /// the nearest smaller value (the predicate law is required for correct results).
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -615,11 +629,11 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
         self.defer(self.expression.find_previous(monoid, predicate))
     }
 
-    /// search only at positions where the guard accepts the current value
+    /// Search only at positions where the guard accepts the current value.
     ///
-    /// skipped positions return `u32::MAX` and remain candidates for later searches
-    /// the guard runs once per position before traversal, with no extra dispatch
-    /// the predicate follows the same block summary law as [`Stream::find_previous`]
+    /// Skipped positions return `u32::MAX` and remain candidates for later searches.
+    /// The guard runs once per position before traversal, with no extra dispatch.
+    /// The predicate follows the same block summary law as [`Stream::find_previous`].
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -644,8 +658,10 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
         self.defer(self.expression.find_previous(monoid, predicate).when(guard))
     }
 
-    /// reduce the stream to one element, using the monoid identity for empty inputs
-    /// preceding maps run in the first reduction pass
+    /// Combines the stream into one element, returning the monoid identity for empty inputs.
+    ///
+    /// The first reduction pass evaluates preceding maps as it loads the input.
+    /// In this example, the doubled values never need a separate buffer.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -669,7 +685,10 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
         self.defer(self.expression.reduce(monoid))
     }
 
-    /// combine elements up to and including the current position
+    /// Combines elements through the current position.
+    ///
+    /// For record lengths in bytes, an inclusive sum gives the offset just past
+    /// each record. Use [`Self::exclusive_prefix_scan`] for the start offsets.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -686,7 +705,10 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
         self.defer(self.expression.inclusive_prefix_scan(monoid))
     }
 
-    /// combine elements strictly before each position, starting with the monoid identity
+    /// Combines elements strictly before each position, starting with the monoid identity.
+    ///
+    /// For record lengths in bytes, an exclusive sum gives each record's start
+    /// offset. Use [`Self::inclusive_prefix_scan`] for the end offsets.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {

@@ -9,7 +9,15 @@ use crate::{
     source::{Producer, ProducerId, Source},
 };
 
-/// reusable gpu work with fixed buffer bindings
+/// A reusable GPU computation with fixed buffer bindings.
+///
+/// [`crate::Stream::compile`] binds the graph to its input buffers. Replace their
+/// contents with [`Buffer::copy_from_slice`] to process new data of the same length.
+///
+/// [`Self::run`] submits work and returns handles to the same output buffers on
+/// each run. Call [`Buffer::to_vec`] before the next run to keep a CPU snapshot.
+///
+/// Inspect generated WGSL with [`Self::shaders`] or time a run with [`Self::profile`].
 #[derive(Debug)]
 #[must_use = "run the graph or encode it into a command encoder"]
 pub struct ComputeGraph<O> {
@@ -19,7 +27,7 @@ pub struct ComputeGraph<O> {
 }
 
 impl<O: Clone> ComputeGraph<O> {
-    /// the number of compute dispatches
+    /// The number of compute dispatches.
     pub fn dispatch_count(&self) -> usize {
         self.stages
             .iter()
@@ -27,9 +35,9 @@ impl<O: Clone> ComputeGraph<O> {
             .sum()
     }
 
-    /// borrow the shader label and generated WGSL for each dispatch in execution order
+    /// Borrow the shader label and generated WGSL for each dispatch in execution order.
     ///
-    /// inspection submits no work. Reused shaders appear once per dispatch.
+    /// Inspection submits no work. Reused shaders appear once per dispatch.
     /// Buffer copies have no shader and are skipped.
     pub fn shaders(&self) -> impl Iterator<Item = (&'static str, &str)> {
         self.stages
@@ -38,8 +46,8 @@ impl<O: Clone> ComputeGraph<O> {
             .map(|dispatch| (dispatch.label, dispatch.kernel.source.as_str()))
     }
 
-    /// record the stages and return handles to their output buffers
-    /// submit the encoder before reading the results
+    /// Record the stages and return handles to their output buffers.
+    /// Submit the encoder before reading the results.
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) -> O {
         for (_, stage) in &self.stages {
             stage.encode(encoder);
@@ -47,11 +55,11 @@ impl<O: Clone> ComputeGraph<O> {
         self.outputs.clone()
     }
 
-    /// run once and wait for wall time and optional per-dispatch gpu timestamps
+    /// Run once and wait for wall time and optional per-dispatch GPU timestamps.
     ///
-    /// profiling drains earlier work before timing and reuses the graph's output buffers
-    /// timestamped dispatches use separate compute passes, which can change performance
-    /// devices without timestamp queries still report wall time and dispatch counts
+    /// Profiling drains earlier work before timing and reuses the graph's output buffers.
+    /// Timestamped dispatches use separate compute passes, which can change performance.
+    /// Devices without timestamp queries still report wall time and dispatch counts.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -74,10 +82,10 @@ impl<O: Clone> ComputeGraph<O> {
         Ok((self.outputs.clone(), profile))
     }
 
-    /// submit all stages and return the output handles without waiting for the gpu
+    /// Submit all stages and return the output handles without waiting for the GPU.
     ///
-    /// each run writes to the same buffers, so earlier handles see the latest results
-    /// read back before the next run to keep a snapshot
+    /// Each run writes to the same buffers, so earlier handles see the latest results.
+    /// Read back before the next run to keep a snapshot.
     pub fn run(&self) -> Result<O> {
         if self.stages.is_empty() {
             return Ok(self.outputs.clone());
@@ -92,7 +100,7 @@ pub(crate) enum OutputLength {
     Compact,
 }
 
-/// prepare one stage after its input buffers and destination are known
+/// Prepare one stage after its input buffers and destination are known.
 pub(crate) trait Operation<T: StorageType> {
     fn name(&self) -> &'static str;
 

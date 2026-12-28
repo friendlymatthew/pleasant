@@ -59,7 +59,7 @@ impl Commands {
         }
     }
 
-    /// record all work into an encoder from the same device, without submitting it
+    /// Record all work into an encoder from the same device, without submitting it.
     pub(crate) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
         match self {
             Self::Compute(dispatches) if dispatches.is_empty() => {}

@@ -167,7 +167,7 @@ impl Node {
         }
     }
 
-    /// visits operands in argument order, including repeated uses of the same node
+    /// Visits operands in argument order, including repeated uses of the same node.
     pub fn for_each_operand(&self, mut visit: impl FnMut(NodeId)) {
         match self {
             Self::Construct(fields) => return fields.iter().copied().for_each(visit),
@@ -288,7 +288,7 @@ impl Graph {
         self.nodes.borrow()[id.index()].clone()
     }
 
-    /// visits nodes in insertion order, excluding any appended after iteration starts
+    /// Visits nodes in insertion order, excluding any appended after iteration starts.
     pub fn iter(&self) -> impl Iterator<Item = (NodeId, TypedNode)> + '_ {
         (0..self.len()).map(|index| {
             let id = NodeId(index as u32);
@@ -296,7 +296,7 @@ impl Graph {
         })
     }
 
-    /// import reachable nodes using the merged binding slots
+    /// Import reachable nodes using the merged binding slots.
     pub(crate) fn import<R: Remap>(&self, other: &Graph, roots: &R, slots: &[usize]) -> R {
         self.import_with(other, roots, |node| match node {
             Node::Arg(index) => Node::Arg(slots[index as usize] as u32),
@@ -326,8 +326,8 @@ impl Graph {
         roots.remap(&mut |root| ids[root.index()].expect("root was imported"))
     }
 
-    /// marks the root and all its dependencies in a graph-sized mask
-    /// the root must belong to this graph
+    /// Marks the root and all its dependencies in a graph-sized mask.
+    /// The root must belong to this graph.
     pub fn reachable(&self, root: NodeId) -> Vec<bool> {
         self.reachable_roots(&root)
     }

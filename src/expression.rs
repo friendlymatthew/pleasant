@@ -12,7 +12,7 @@ use crate::{
 use anyhow::Result;
 use std::rc::Rc;
 
-/// symbolic values for a single fused shader
+/// Symbolic values for a single fused shader.
 pub(crate) struct Expression<O: Shape> {
     graph: Rc<Graph>,
     roots: O::Ids,

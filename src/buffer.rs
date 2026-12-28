@@ -15,13 +15,15 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// a stream or buffer whose length is known on the host
+/// A stream or buffer whose length is known on the host.
 #[derive(Debug, Clone, Copy)]
 pub struct Fixed;
 
-/// a stream or buffer whose logical length is computed on the gpu
+/// A stream or buffer whose logical length is computed on the GPU.
 ///
-/// use `read_len()` to explicitly wait for the logical length
+/// [`Buffer::capacity`] gives the maximum number of elements. [`Buffer::read_len`]
+/// waits for the current count. If you also need the values, [`Buffer::to_vec`]
+/// transfers the count and data together and returns only the valid elements.
 ///
 /// ```compile_fail,E0599
 /// fn length(b: &pleasant::Buffer<u32, pleasant::Dynamic>) {
@@ -40,7 +42,7 @@ pub struct Dynamic;
 impl sealed::Sealed for Fixed {}
 impl sealed::Sealed for Dynamic {}
 
-/// the length marker carried by length-preserving stream operations
+/// The length marker carried by length-preserving stream operations.
 pub trait Length: sealed::Sealed + Copy + 'static {
     #[doc(hidden)]
     const DYNAMIC: bool;
@@ -54,10 +56,10 @@ impl Length for Dynamic {
     const DYNAMIC: bool = true;
 }
 
-/// a gpu buffer shared by its handles and compiled graphs
+/// A GPU buffer shared by its handles and compiled graphs.
 ///
-/// `Buffer<bool>` stores 32 flags per gpu word, starting with the least significant bit
-/// lengths, indices and host slices always refer to individual flags
+/// `Buffer<bool>` stores 32 flags per GPU word, starting with the least significant bit.
+/// Lengths, indices and host slices always refer to individual flags.
 ///
 /// ```
 /// # fn main() -> anyhow::Result<()> {
@@ -109,14 +111,14 @@ impl<T: StorageType> Buffer<T> {
         })
     }
 
-    /// copy a slice into a new gpu buffer
+    /// Copy a slice into a new GPU buffer.
     pub fn from_slice(gpu: &Gpu, values: &[T]) -> Result<Self> {
         let buffer = Self::zeros(gpu, values.len())?;
         buffer.copy_from_slice(values)?;
         Ok(buffer)
     }
 
-    /// create a buffer of the requested length with all elements set to zero
+    /// Create a buffer of the requested length with all elements set to zero.
     pub fn zeros(gpu: &Gpu, len: usize) -> Result<Self> {
         Self::allocate(gpu, len, BufferUsages::empty())
     }
@@ -160,16 +162,18 @@ impl<T: StorageType> Buffer<T> {
         })
     }
 
+    /// Returns the number of elements in the buffer.
     pub fn len(&self) -> usize {
         self.allocation.capacity
     }
 
+    /// Returns `true` if the buffer contains no elements.
     pub fn is_empty(&self) -> bool {
         self.allocation.capacity == 0
     }
 
-    /// queue a full replacement of the contents without changing the allocation
-    /// the slice length must equal the buffer length
+    /// Queue a full replacement of the contents without changing the allocation.
+    /// The slice length must equal the buffer length.
     pub fn copy_from_slice(&self, values: &[T]) -> Result<()> {
         ensure!(
             values.len() == self.allocation.capacity,
@@ -222,7 +226,7 @@ impl<T: StorageType> Buffer<T> {
 }
 
 impl<T: StorageType> Buffer<T, Dynamic> {
-    /// read the current element count from the gpu and wait for the transfer
+    /// Read the current element count from the GPU and wait for the transfer.
     pub fn read_len(&self) -> Result<usize> {
         let count = self.allocation.count.as_ref().expect("dynamic length");
         let len = count.to_vec()?[0] as usize;
@@ -234,12 +238,12 @@ impl<T: StorageType> Buffer<T, Dynamic> {
 }
 
 impl<T: StorageType, L: Length> Buffer<T, L> {
-    /// the maximum number of elements this allocation can hold
+    /// The maximum number of elements this allocation can hold.
     pub fn capacity(&self) -> usize {
         self.allocation.capacity
     }
 
-    /// start a lazy stream over this buffer
+    /// Start a lazy stream over this buffer.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -263,13 +267,13 @@ impl<T: StorageType, L: Length> Buffer<T, L> {
         self.allocation.gpu.device() == gpu.device()
     }
 
-    /// access the full allocation, including unspecified data beyond the logical length
+    /// Access the full allocation, including unspecified data beyond the logical length.
     pub fn raw(&self) -> &wgpu::Buffer {
         &self.allocation.raw
     }
 
-    /// stage the full allocation and decode only the valid prefix
-    /// dynamic buffers transfer the count alongside the data in a single wait
+    /// Stage the full allocation and decode only the valid prefix.
+    /// Dynamic buffers transfer the count alongside the data in a single wait.
     pub fn to_vec(&self) -> Result<Vec<T>> {
         if self.capacity() == 0 {
             return Ok(Vec::new());

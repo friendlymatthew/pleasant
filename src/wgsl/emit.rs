@@ -257,7 +257,7 @@ fn emit_body<const N: usize>(graph: &Graph, roots: [NodeId; N]) -> (String, bool
     (source, uses_index)
 }
 
-/// explicit arguments are retained even when unused
+/// Explicit arguments are retained even when unused.
 fn collect_arguments(graph: &Graph) -> BTreeMap<u32, Type> {
     let mut arguments = BTreeMap::new();
 

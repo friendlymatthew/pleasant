@@ -108,7 +108,7 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
 
         impl #name {
-            /// construct a symbolic value in field order using at least one expression
+            /// Construct a symbolic value in field order using at least one expression.
             #[allow(clippy::too_many_arguments)]
             #vis fn expr<'a>(#(#args: impl ::pleasant::__private::IntoExpr<'a, #types>),*)
                 -> ::pleasant::Expr<'a, Self> {

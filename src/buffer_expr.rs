@@ -7,7 +7,7 @@ use crate::{
     shape::{IntoShape, Shape},
 };
 
-/// a read-only buffer available to every invocation of a symbolic expression
+/// A read-only buffer available to every invocation of a symbolic expression.
 #[derive(Clone, Copy, Debug)]
 pub struct BufferExpr<'a, T: StorageType> {
     graph: &'a Graph,
@@ -16,14 +16,14 @@ pub struct BufferExpr<'a, T: StorageType> {
 }
 
 impl<'a, T: StorageType> BufferExpr<'a, T> {
-    /// the number of elements in the live portion of this lookup buffer
+    /// The number of elements in the live portion of this lookup buffer.
     #[allow(clippy::len_without_is_empty)]
     pub fn len(self) -> Expr<'a, u32> {
         Expr::from_id(self.graph, self.length)
     }
 
-    /// read an odd number of elements centered on an index in increasing order
-    /// each position outside the live buffer uses the supplied padding
+    /// Read an odd number of elements centered on an index in increasing order.
+    /// Each position outside the live buffer uses the supplied padding.
     ///
     /// ```
     /// # fn main() -> anyhow::Result<()> {
@@ -72,7 +72,7 @@ impl<'a, T: StorageType> BufferExpr<'a, T> {
         })
     }
 
-    /// look up an element by its unsigned index
+    /// Look up an element by its unsigned index.
     pub fn get(self, index: impl IntoExpr<'a, u32>) -> OptionExpr<'a, T> {
         OptionExpr {
             buffer: self,
@@ -81,7 +81,7 @@ impl<'a, T: StorageType> BufferExpr<'a, T> {
     }
 }
 
-/// a symbolic lookup that may be out of bounds
+/// A symbolic lookup that may be out of bounds.
 #[must_use]
 #[derive(Clone, Copy, Debug)]
 pub struct OptionExpr<'a, T: StorageType> {
@@ -90,7 +90,7 @@ pub struct OptionExpr<'a, T: StorageType> {
 }
 
 impl<'a, T: StorageType> OptionExpr<'a, T> {
-    /// read the element if in bounds, otherwise use the supplied value
+    /// Read the element if in bounds, otherwise use the supplied value.
     pub fn unwrap_or(self, fallback: impl IntoExpr<'a, T>) -> Expr<'a, T> {
         let graph = self.buffer.graph;
         let fallback = fallback.into_expr(graph).id();

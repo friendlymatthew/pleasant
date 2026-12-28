@@ -10,7 +10,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-/// one id per deferred operation, shared by every branch that uses it
+/// One ID per deferred operation, shared by every branch that uses it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ProducerId(u64);
 

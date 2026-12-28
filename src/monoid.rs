@@ -1,6 +1,18 @@
-//! built-in monoids for reductions, prefix scans and searches
+//! Built-in monoids for reductions, prefix scans, and searches.
 //!
-//! the element type must match the stream exactly
+//! Choose a monoid that matches the stream's element type.
+//!
+//! | Operation | Integer types | Floating point |
+//! | --- | --- | --- |
+//! | Sum | [`SumU8`], [`SumU16`], [`SumU32`], [`SumI32`] | [`SumF32`] |
+//! | Product | [`ProductU8`], [`ProductU16`], [`ProductU32`], [`ProductI32`] | [`ProductF32`] |
+//! | Minimum | [`MinU8`], [`MinU16`], [`MinU32`], [`MinI32`] | [`MinF32`] |
+//! | Maximum | [`MaxU8`], [`MaxU16`], [`MaxU32`], [`MaxI32`] | [`MaxF32`] |
+//! | Bitwise AND | [`BitAndU8`], [`BitAndU16`], [`BitAndU32`], [`BitAndI32`] | — |
+//! | Bitwise OR | [`BitOrU8`], [`BitOrU16`], [`BitOrU32`], [`BitOrI32`] | — |
+//! | Bitwise XOR | [`BitXorU8`], [`BitXorU16`], [`BitXorU32`], [`BitXorI32`] | — |
+//!
+//! # Examples
 //!
 //! ```
 //! use pleasant::{Buffer, monoid::SumI32};
@@ -10,7 +22,7 @@
 //! }
 //! ```
 //!
-//! a monoid never implicitly converts unsigned values to signed values
+//! A monoid never implicitly converts unsigned values to signed values.
 //!
 //! ```compile_fail,E0271
 //! use pleasant::{Buffer, monoid::SumI32};
@@ -20,9 +32,9 @@
 //! }
 //! ```
 //!
-//! integer sums and products wrap at the width of the element type
-//! floating-point addition and multiplication are not strictly associative
-//! rounding can make parallel results differ from sequential results
+//! Integer sums and products wrap at the width of the element type.
+//! Floating-point addition and multiplication are only approximately associative.
+//! Rounding can make parallel results differ from sequential results.
 
 use crate::{
     Expr, StorageType,
@@ -31,10 +43,29 @@ use crate::{
     wgsl,
 };
 
+/// An associative operation with a two-sided identity.
+///
+/// The GPU can combine adjacent chunks independently. Regrouping operands must
+/// preserve the result, so `(a • b) • c` must equal `a • (b • c)`. The operation
+/// need not be commutative. For example, composing parser state transitions is
+/// associative even though reversing two transitions can change the result.
+///
+/// For [`SumU32`], the identity is zero. Given record lengths in bytes, the same
+/// monoid computes the total length or the offsets of individual records.
+///
+/// | Operation on `[3, 1, 4]` | Result | Meaning |
+/// | --- | --- | --- |
+/// | `reduce(SumU32)` | `[8]` | Total bytes |
+/// | `exclusive_prefix_scan(SumU32)` | `[0, 3, 4]` | Start offsets |
+/// | `inclusive_prefix_scan(SumU32)` | `[3, 4, 8]` | End offsets |
 pub trait Monoid {
+    /// The value type shared by the input and the result.
     type Element: StorageType;
 
+    /// Returns a value that leaves either operand unchanged when combined with it.
     fn identity(&self) -> Self::Element;
+
+    /// Combines two expressions in input order.
     fn combine<'a>(
         &self,
         lhs: Expr<'a, Self::Element>,

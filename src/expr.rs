@@ -5,9 +5,9 @@ use crate::{
     types::{GpuType, Integer, Numeric, Signed},
 };
 
-/// a symbolic GPU value of type `T`
+/// A symbolic GPU value of type `T`.
 ///
-/// arithmetic accepts expressions and literals of the same numeric type
+/// Arithmetic accepts expressions and literals of the same numeric type.
 ///
 /// ```
 /// # use pleasant::Stream;
@@ -16,7 +16,7 @@ use crate::{
 /// }
 /// ```
 ///
-/// signed and unsigned inputs cannot be added
+/// Signed and unsigned inputs cannot be added.
 ///
 /// ```compile_fail,E0277
 /// # use pleasant::Stream;
@@ -25,7 +25,7 @@ use crate::{
 /// }
 /// ```
 ///
-/// a floating-point literal cannot be added to an integer expression
+/// A floating-point literal cannot be added to an integer expression.
 ///
 /// ```compile_fail,E0277
 /// # use pleasant::Stream;
@@ -34,7 +34,7 @@ use crate::{
 /// }
 /// ```
 ///
-/// bitwise operands must have matching types
+/// Bitwise operands must have matching types.
 ///
 /// ```compile_fail,E0277
 /// # use pleasant::Stream;
@@ -43,7 +43,7 @@ use crate::{
 /// }
 /// ```
 ///
-/// combine predicates with `&`, `|`, `^` and `!`
+/// Combine predicates with `&`, `|`, `^` and `!`.
 ///
 /// ```
 /// # use pleasant::Expr;
@@ -52,7 +52,7 @@ use crate::{
 /// }
 /// ```
 ///
-/// boolean operators reject integer operands
+/// Boolean operators reject integer operands.
 ///
 /// ```compile_fail,E0277
 /// # use pleasant::Stream;
@@ -61,7 +61,7 @@ use crate::{
 /// }
 /// ```
 ///
-/// boolean expressions do not support addition
+/// Boolean expressions do not support addition.
 ///
 /// ```compile_fail,E0369
 /// # use pleasant::Stream;
@@ -70,7 +70,7 @@ use crate::{
 /// }
 /// ```
 ///
-/// floating-point expressions do not support bitwise operations
+/// Floating-point expressions do not support bitwise operations.
 ///
 /// ```compile_fail,E0369
 /// # use pleasant::Stream;
@@ -79,7 +79,7 @@ use crate::{
 /// }
 /// ```
 ///
-/// only supported GPU types can be used as inputs
+/// Only supported GPU types can be used as inputs.
 ///
 /// ```compile_fail,E0277
 /// # use pleasant::Stream;
@@ -88,7 +88,7 @@ use crate::{
 /// }
 /// ```
 ///
-/// shift counts must be unsigned
+/// Shift counts must be unsigned.
 ///
 /// ```compile_fail,E0277
 /// # use pleasant::Stream;
@@ -122,7 +122,7 @@ impl<'a, T: GpuType> Expr<'a, T> {
         self.id
     }
 
-    /// wrap an existing node and expose its symbolic fields
+    /// Wrap an existing node and expose its symbolic fields.
     pub(crate) fn from_id(graph: &'a Graph, id: NodeId) -> Self {
         debug_assert_eq!(graph.get_node(id).ty, T::TYPE);
 
@@ -169,6 +169,7 @@ impl<'a, T: GpuType> Expr<'a, T> {
         Expr::new(self.graph, Node::Unary { op, arg: self.id })
     }
 
+    /// Returns whether `self` equals `rhs`.
     pub fn eq(self, rhs: impl IntoExpr<'a, T>) -> Expr<'a, bool> {
         Expr::from_id(
             self.graph,
@@ -177,6 +178,7 @@ impl<'a, T: GpuType> Expr<'a, T> {
         )
     }
 
+    /// Returns whether `self` differs from `rhs`.
     pub fn ne(self, rhs: impl IntoExpr<'a, T>) -> Expr<'a, bool> {
         Expr::from_id(
             self.graph,
@@ -186,7 +188,7 @@ impl<'a, T: GpuType> Expr<'a, T> {
     }
 }
 
-/// unsigned expressions cannot be negated
+/// Unsigned expressions cannot be negated.
 ///
 /// ```compile_fail,E0600
 /// # use pleasant::Stream;
@@ -203,6 +205,7 @@ impl<'a, T: Signed> std::ops::Neg for Expr<'a, T> {
 }
 
 impl<'a, T: Signed> Expr<'a, T> {
+    /// Returns the absolute value of `self`.
     pub fn abs(self) -> Self {
         self.unary(UnOp::Abs)
     }
@@ -225,8 +228,8 @@ impl<'a> std::ops::Not for Expr<'a, bool> {
 }
 
 impl<'a, T: Integer> Expr<'a, T> {
-    /// convert an integer with the same semantics as a rust integer cast
-    /// narrowing keeps the low bits and changing signedness preserves the bit pattern
+    /// Convert an integer with the same semantics as a Rust integer cast.
+    /// Narrowing keeps the low bits and changing signedness preserves the bit pattern.
     ///
     /// ```compile_fail,E0277
     /// fn invalid(input: pleasant::Expr<'_, u32>) {
@@ -241,7 +244,7 @@ impl<'a, T: Integer> Expr<'a, T> {
     }
 }
 
-/// bit counts preserve the input type, including signedness, as in WGSL
+/// Bit counts preserve the input type, including signedness, as in WGSL.
 ///
 /// ```compile_fail,E0599
 /// # use pleasant::Stream;
@@ -250,24 +253,44 @@ impl<'a, T: Integer> Expr<'a, T> {
 /// }
 /// ```
 impl<'a, T: Integer> Expr<'a, T> {
+    /// Returns the number of set bits in `self`.
     pub fn count_ones(self) -> Self {
         self.unary(UnOp::Popcnt)
     }
 
+    /// Returns the number of leading zero bits in `self`.
     pub fn leading_zeros(self) -> Self {
         self.unary(UnOp::Clz)
     }
 
+    /// Returns the number of trailing zero bits in `self`.
     pub fn trailing_zeros(self) -> Self {
         self.unary(UnOp::Ctz)
     }
 
+    /// Reverses the order of the bits in `self`.
     pub fn reverse_bits(self) -> Self {
         self.unary(UnOp::BitRev)
     }
 }
 
 impl<'a> Expr<'a, bool> {
+    /// Returns `accept` if the condition is true and `reject` otherwise.
+    ///
+    /// ```
+    /// use pleasant::{Buffer, Gpu};
+    ///
+    /// # fn main() -> anyhow::Result<()> {
+    /// let gpu = Gpu::new()?;
+    /// let input = Buffer::from_slice(&gpu, &[-3i32, 0, 5])?;
+    /// let graph = input.iter()
+    ///     .map(|x| x.lt(0).select(0, x))
+    ///     .compile()?;
+    ///
+    /// assert_eq!(graph.run()?.to_vec()?, [0, 0, 5]);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn select<T: GpuType>(
         self,
         accept: impl IntoExpr<'a, T>,
@@ -284,7 +307,7 @@ impl<'a> Expr<'a, bool> {
 }
 
 impl<'a, T: Numeric> Expr<'a, T> {
-    /// returns the smaller of two values of the same numeric type
+    /// Returns the smaller of two values of the same numeric type.
     ///
     /// ```compile_fail,E0277
     /// # use pleasant::Stream;
@@ -296,29 +319,33 @@ impl<'a, T: Numeric> Expr<'a, T> {
         self.binary(BinOp::Min, rhs)
     }
 
-    /// returns the larger of two values of the same numeric type
+    /// Returns the larger of two values of the same numeric type.
     pub fn max(self, rhs: impl IntoExpr<'a, T>) -> Self {
         self.binary(BinOp::Max, rhs)
     }
 
+    /// Returns whether `self` is less than `rhs`.
     pub fn lt(self, rhs: impl IntoExpr<'a, T>) -> Expr<'a, bool> {
         self.binary(BinOp::Lt, rhs)
     }
 
+    /// Returns whether `self` is less than or equal to `rhs`.
     pub fn le(self, rhs: impl IntoExpr<'a, T>) -> Expr<'a, bool> {
         self.binary(BinOp::Le, rhs)
     }
 
+    /// Returns whether `self` is greater than `rhs`.
     pub fn gt(self, rhs: impl IntoExpr<'a, T>) -> Expr<'a, bool> {
         self.binary(BinOp::Gt, rhs)
     }
 
+    /// Returns whether `self` is greater than or equal to `rhs`.
     pub fn ge(self, rhs: impl IntoExpr<'a, T>) -> Expr<'a, bool> {
         self.binary(BinOp::Ge, rhs)
     }
 }
 
-/// converts a literal or an existing expression into an operand in this graph
+/// Converts a literal or an existing expression into an operand in this graph.
 pub trait IntoExpr<'a, T: GpuType> {
     #[doc(hidden)]
     fn __graph(&self) -> Option<&'a Graph> {

@@ -4,7 +4,7 @@ use crate::{
     types::GpuType,
 };
 
-/// translate every expression root in a scalar, tuple or array
+/// Translate every expression root in a scalar, tuple or array.
 pub trait Remap: Sized {
     fn remap(&self, id: &mut impl FnMut(NodeId) -> NodeId) -> Self;
 }

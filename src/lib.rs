@@ -1,3 +1,4 @@
+#![doc = include_str!("../docs/overview.md")]
 #![allow(clippy::nursery)]
 
 #[cfg(test)]
@@ -38,12 +39,12 @@ pub use profile::{DispatchProfile, Profile, StageProfile};
 pub use stream::{Compile, Stream};
 pub use types::StorageType;
 
-/// derive gpu storage and symbolic field access for a nonempty named struct
+/// Derive GPU storage and symbolic field access for a nonempty named struct.
 ///
-/// use `#[repr(C)]` with `f32`, `u32` or `i32` fields and derive `Copy`
-/// the generated `expr` constructor accepts fields in declaration order
-/// at least one argument must be symbolic to identify the expression graph
-/// for constant values use ordinary struct literals
+/// Use `#[repr(C)]` with `f32`, `u32` or `i32` fields and derive `Copy`.
+/// The generated `expr` constructor accepts fields in declaration order.
+/// At least one argument must be symbolic to identify the expression graph.
+/// For constant values use ordinary struct literals.
 ///
 /// ```
 /// use pleasant::{Buffer, Gpu, GpuStruct};

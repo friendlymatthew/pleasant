@@ -80,7 +80,7 @@ pub trait Signed: Numeric {}
 impl Signed for i32 {}
 impl Signed for f32 {}
 
-/// a buffer element that can also be embedded as a shader literal
+/// A buffer element that can also be embedded as a shader literal.
 ///
 /// ```no_run
 /// use pleasant::{Buffer, ComputeGraph, Monoid, StorageType};

@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 
-/// a cloneable handle to a single wgpu device and its submission queue
+/// A cloneable handle to a single wgpu device and its submission queue.
 #[derive(Debug, Clone)]
 pub struct Gpu {
     device: wgpu::Device,
@@ -8,7 +8,7 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    /// selects a native adapter and opens a device with default limits
+    /// Selects a native adapter and opens a device with default limits.
     pub fn new() -> Result<Self> {
         let instance = wgpu::Instance::default();
 
@@ -26,6 +26,11 @@ impl Gpu {
         Ok(Self::from_wgpu(device, queue))
     }
 
+    /// Wraps an existing wgpu device and its queue.
+    ///
+    /// Use [`crate::ComputeGraph::encode`] to record a graph into your command
+    /// encoder. Submit it before reading the outputs. [`crate::Buffer::raw`]
+    /// exposes the full underlying allocation, including any unused capacity.
     pub fn from_wgpu(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         Self { device, queue }
     }
@@ -38,7 +43,7 @@ impl Gpu {
         &self.queue
     }
 
-    /// submit the recorded commands and return the value produced by the callback
+    /// Submit the recorded commands and return the value produced by the callback.
     pub fn submit<R>(&self, record: impl FnOnce(&mut wgpu::CommandEncoder) -> R) -> Result<R> {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let result = record(&mut encoder);

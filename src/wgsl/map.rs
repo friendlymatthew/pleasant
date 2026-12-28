@@ -5,7 +5,7 @@ use crate::{
     layout::KernelLayout,
 };
 
-/// generates a one-dimensional map over equally sized storage buffers
+/// Generates a one-dimensional map over equally sized storage buffers.
 pub(crate) fn emit_map<O: StorageType>(transform: Transform, workgroup_size: u32) -> Kernel {
     let items_per_thread = storage::lanes(O::TYPE);
     let elements_per_workgroup = checked_element_count(workgroup_size, items_per_thread);

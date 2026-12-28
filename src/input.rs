@@ -47,7 +47,7 @@ impl InputBinding {
     }
 }
 
-/// one shader slot and the source that supplies it
+/// One shader slot and the source that supplies it.
 #[derive(Clone)]
 pub(crate) struct Input<'a> {
     source: Source<'a>,
@@ -107,7 +107,7 @@ impl<'a> Input<'a> {
     }
 }
 
-/// a borrowed binding after checking device ownership
+/// A borrowed binding after checking device ownership.
 #[derive(Clone, Copy)]
 pub struct BoundInput<'a> {
     pub(crate) raw: &'a wgpu::Buffer,

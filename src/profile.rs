@@ -11,28 +11,28 @@ use std::{
 };
 use wgpu::BufferUsages;
 
-/// measurements for one completed graph submission
+/// Measurements for one completed graph submission.
 #[derive(Clone, Debug)]
 pub struct Profile {
-    /// encoding, submission and waiting for completion
-    /// excludes setup, pending uploads, timestamp resolution and output readback
+    /// Encoding, submission and waiting for completion.
+    /// Excludes setup, pending uploads, timestamp resolution and output readback.
     pub wall_time: Duration,
-    /// stages in execution order, including copies with no compute dispatches
+    /// Stages in execution order, including copies with no compute dispatches.
     pub stages: Vec<StageProfile>,
 }
 
-/// one compiled operation, including any fused expressions
+/// One compiled operation, including any fused expressions.
 #[derive(Clone, Debug)]
 pub struct StageProfile {
     pub name: &'static str,
     pub dispatches: Vec<DispatchProfile>,
 }
 
-/// a compute dispatch timed at its pass boundaries
+/// A compute dispatch timed at its pass boundaries.
 #[derive(Clone, Debug)]
 pub struct DispatchProfile {
     pub name: &'static str,
-    /// unavailable for missing, unsupported or reversed timestamps
+    /// Unavailable for missing, unsupported or reversed timestamps.
     pub gpu_time: Option<Duration>,
 }
 
@@ -43,9 +43,9 @@ fn total<'a>(mut dispatches: impl Iterator<Item = &'a DispatchProfile>) -> Optio
 }
 
 impl Profile {
-    /// sum of timed compute passes, excluding copies and gaps between passes
-    /// overlapping passes contribute their full duration to the sum
-    /// returns none for no compute work or incomplete timestamp data
+    /// Sum of timed compute passes, excluding copies and gaps between passes.
+    /// Overlapping passes contribute their full duration to the sum.
+    /// Returns `None` for no compute work or incomplete timestamp data.
     pub fn gpu_time(&self) -> Option<Duration> {
         total(self.stages.iter().flat_map(|stage| &stage.dispatches))
     }
@@ -56,7 +56,7 @@ impl Profile {
 }
 
 impl StageProfile {
-    /// sum of the stage's compute pass times, if available
+    /// Sum of the stage's compute pass times, if available.
     pub fn gpu_time(&self) -> Option<Duration> {
         total(self.dispatches.iter())
     }

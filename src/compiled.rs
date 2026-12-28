@@ -31,6 +31,12 @@ pub(crate) fn checked_element_count(workgroup_size: u32, items_per_thread: u32) 
 
 impl Kernel {
     pub(crate) fn compile(self, gpu: &Gpu, label: &'static str) -> Result<CompiledKernel> {
+        #[cfg(test)]
+        if let Some(dir) = std::env::var_os("PLEASANT_SPIRV_DIR") {
+            self.export_spirv(label, std::path::Path::new(&dir))
+                .with_context(|| format!("failed to export SPIR-V for {label}"))?;
+        }
+
         let device = gpu.device();
 
         let module = capture_errors(device, || {
@@ -60,6 +66,34 @@ impl Kernel {
             pipeline,
             kernel: Arc::new(self),
         })
+    }
+
+    // exercise naga's spir-v writer even when tests run on metal
+    #[cfg(test)]
+    fn export_spirv(&self, label: &str, dir: &std::path::Path) -> Result<()> {
+        use naga::{back::spv, valid::Validator};
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        let module = naga::front::wgsl::parse_str(&self.source)?;
+        let info = Validator::new(
+            naga::valid::ValidationFlags::all(),
+            spv::supported_capabilities(),
+        )
+        .validate(&module)?;
+        let options = spv::Options {
+            lang_version: (1, 6),
+            ..Default::default()
+        };
+        let pipeline = spv::PipelineOptions {
+            shader_stage: naga::ShaderStage::Compute,
+            entry_point: "main".into(),
+        };
+        let words = spv::write_vec(&module, &info, &options, Some(&pipeline))?;
+        let mut hash = DefaultHasher::new();
+        words.hash(&mut hash);
+        let name = format!("{label}-{:016x}.spv", hash.finish());
+        std::fs::write(dir.join(name), bytemuck::cast_slice(&words))?;
+        Ok(())
     }
 
     pub(crate) fn elements_per_workgroup(&self) -> u32 {

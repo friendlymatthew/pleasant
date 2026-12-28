@@ -46,10 +46,40 @@ jobs:
         env:
           XDG_RUNTIME_DIR: ${{ runner.temp }}
           RUST_TEST_THREADS: "2"
-        run: cargo +stable test --locked --lib --tests
+          PLEASANT_SPIRV_DIR: ${{ runner.temp }}/shaders
+        run: |
+          mkdir "$PLEASANT_SPIRV_DIR"
+          cargo +stable test --locked --lib --tests
 
       - name: Run doctests
         env:
           XDG_RUNTIME_DIR: ${{ runner.temp }}
           RUST_TEST_THREADS: "2"
         run: cargo +stable test --locked --doc
+
+      # Pin both projects to Vulkan SDK 1.4.370.0 for VUID-StandaloneSpirv-None-10684.
+      - uses: actions/checkout@v6
+        with:
+          repository: KhronosGroup/SPIRV-Tools
+          ref: 340b4c41f92610d914abbf3754ba2354856a580f
+          path: target/spirv-tools
+          persist-credentials: false
+
+      - uses: actions/checkout@v6
+        with:
+          repository: KhronosGroup/SPIRV-Headers
+          ref: fb1379425b16e58dcbdda7be0f8604a7f5cdce78
+          path: target/spirv-tools/external/spirv-headers
+          persist-credentials: false
+
+      - name: Build spirv-val
+        run: |
+          cmake -S target/spirv-tools -B target/spirv-build \
+            -DSPIRV_SKIP_TESTS=ON -DSPIRV_WERROR=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build target/spirv-build --target spirv-val --parallel 4
+
+      - name: Validate generated SPIR-V for Vulkan
+        run: |
+          dir="$RUNNER_TEMP/shaders"
+          compgen -G "$dir/*.spv" > /dev/null || { echo "No SPIR-V modules exported"; exit 1; }
+          target/spirv-build/tools/spirv-val --target-env vulkan1.4 "$dir"

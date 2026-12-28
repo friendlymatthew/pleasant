@@ -34,13 +34,22 @@ jobs:
       - name: Run Clippy
         run: cargo +stable clippy --locked --all-targets -- -D warnings
 
+      - name: Build documentation
+        run: cargo +stable rustdoc --locked --lib -- -D warnings
+
       - name: Install Mesa software Vulkan driver
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
 
-      - name: Run tests and doctests
+      - name: Run unit and integration tests
         env:
           XDG_RUNTIME_DIR: ${{ runner.temp }}
           RUST_TEST_THREADS: "2"
-        run: cargo +stable test --locked
+        run: cargo +stable test --locked --lib --tests
+
+      - name: Run doctests
+        env:
+          XDG_RUNTIME_DIR: ${{ runner.temp }}
+          RUST_TEST_THREADS: "2"
+        run: cargo +stable test --locked --doc

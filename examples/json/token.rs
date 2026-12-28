@@ -56,7 +56,7 @@ pub(super) const NULL: u32 = 11;
 // classify by the first byte and leave validation of the full token for later
 pub(super) fn kind(byte: Expr<'_, u8>) -> Expr<'_, u32> {
     let number = byte.eq(b'-') | (byte.ge(b'0') & byte.le(b'9'));
-    let mut kind = number.select(NUMBER, UNKNOWN);
+    let mut kind = number.then(NUMBER).otherwise(UNKNOWN);
 
     for (first, tag) in [
         (b'{', OBJECT_START),
@@ -70,7 +70,7 @@ pub(super) fn kind(byte: Expr<'_, u8>) -> Expr<'_, u32> {
         (b'f', FALSE),
         (b'n', NULL),
     ] {
-        kind = byte.eq(first).select(tag, kind);
+        kind = byte.eq(first).then(tag).otherwise(kind);
     }
 
     kind
@@ -130,7 +130,7 @@ pub(super) mod tests {
                 |earlier, current| earlier.lt(current),
             )
             .zip(&depths)
-            .map(|(parent, depth)| depth.eq(1).select(0u32, parent));
+            .map(|(parent, depth)| depth.eq(1).then(0u32).otherwise(parent));
 
         let tape = starts
             .zip(&depths)
@@ -155,13 +155,13 @@ pub(super) mod tests {
         // one-based starts distinguish leading whitespace from a token at byte zero
         let token_starts = start_flags
             .enumerate()
-            .map(|(i, start)| start.select(i + 1, 0u32))
+            .map(|(i, start)| start.then(i + 1).otherwise(0u32))
             .inclusive_prefix_scan(MaxU32);
 
         let markers = input
             .iter()
             .enumerate()
-            .map(|(i, byte)| validate::digit(byte).select(0u32, i))
+            .map(|(i, byte)| validate::digit(byte).then(0u32).otherwise(i))
             .exclusive_prefix_scan(MaxU32);
 
         // check number syntax, string escapes and utf-8 in byte order

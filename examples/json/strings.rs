@@ -18,7 +18,7 @@ pub(super) fn quote_transition(byte: Expr<'_, u8>) -> Expr<'_, QuoteTransition> 
     let slash = byte.eq(b'\\');
 
     QuoteTransition::expr(
-        quote.select(INSIDE, OUTSIDE),
+        quote.then(INSIDE).otherwise(OUTSIDE),
         quote.select(OUTSIDE, slash.select(ESCAPED, INSIDE)),
         INSIDE,
     )

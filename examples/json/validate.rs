@@ -42,27 +42,33 @@ pub(super) fn token_error<'a>(
     let span = current.start.le(current.end) & current.end.lt(bytes.len());
 
     let valid = root & matched & span & kind.ne(UNKNOWN) & literal(current, bytes);
-    let error = valid.select(VALID, current.start);
+    let error = valid.then(VALID).otherwise(current.start);
 
     // a complete root must end the document, even when it is a scalar
-    let complete = closing.select(current.depth.eq(1), current.depth.eq(0));
-    let after_value = complete.select(
-        last,
+    let complete = closing
+        .then(current.depth.eq(1))
+        .otherwise(current.depth.eq(0));
+    let after_value = complete.then(last).otherwise(
         !last & (next.kind.eq(COMMA) | next.kind.eq(OBJECT_END) | next.kind.eq(ARRAY_END)),
     );
-    let mut follows = key.select(!last & next.kind.eq(COLON), after_value);
+    let mut follows = key.then(!last & next.kind.eq(COLON)).otherwise(after_value);
 
     follows = kind
         .eq(OBJECT_START)
-        .select(next.kind.eq(STRING) | next.kind.eq(OBJECT_END), follows);
+        .then(next.kind.eq(STRING) | next.kind.eq(OBJECT_END))
+        .otherwise(follows);
     follows = kind
         .eq(ARRAY_START)
-        .select(value(next.kind) | next.kind.eq(ARRAY_END), follows);
-    follows = kind.eq(COLON).select(object & value(next.kind), follows);
-    follows = kind.eq(COMMA).select(
-        (object & next.kind.eq(STRING)) | (array & value(next.kind)),
-        follows,
-    );
+        .then(value(next.kind) | next.kind.eq(ARRAY_END))
+        .otherwise(follows);
+    follows = kind
+        .eq(COLON)
+        .then(object & value(next.kind))
+        .otherwise(follows);
+    follows = kind
+        .eq(COMMA)
+        .then((object & next.kind.eq(STRING)) | (array & value(next.kind)))
+        .otherwise(follows);
 
     error.min(follows.select(VALID, last.select(bytes.len(), next.start)))
 }
@@ -165,7 +171,7 @@ fn utf8<'a>(i: Expr<'a, u32>, bytes: BufferExpr<'a, u8>) -> Expr<'a, bool> {
         & (byte.ne(0xf0) | next.ge(0x90))
         & (byte.ne(0xf4) | next.lt(0x90));
 
-    required.select(continuation, byte.lt(0x80) | lead)
+    required.then(continuation).otherwise(byte.lt(0x80) | lead)
 }
 
 pub(super) fn byte_error<'a>(
@@ -183,8 +189,9 @@ pub(super) fn byte_error<'a>(
     let outside = !numeric | number(i, start, marker, bytes);
     let inside = state
         .eq(ESCAPED)
-        .select(escape(i, states, bytes), byte.ge(0x20));
-    let valid = state.eq(OUTSIDE).select(outside, inside) & utf8(i, bytes);
+        .then(escape(i, states, bytes))
+        .otherwise(byte.ge(0x20));
+    let valid = state.eq(OUTSIDE).then(outside).otherwise(inside) & utf8(i, bytes);
 
     let empty = (i + 1).eq(bytes.len()) & start_plus_one.eq(0);
     empty.select(0u32, valid.select(VALID, i))

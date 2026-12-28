@@ -71,7 +71,7 @@ fn main() -> Result<()> {
             |earlier, current| earlier.lt(current),
         )
         .zip(&depths)
-        .map(|(parent, depth)| depth.eq(1).select(0u32, parent));
+        .map(|(parent, depth)| depth.eq(1).then(0u32).otherwise(parent));
 
     // step 6: build one tape entry per token start
     let tape = starts
@@ -98,13 +98,13 @@ fn main() -> Result<()> {
     // one-based starts distinguish leading whitespace from a token at byte zero
     let token_starts = start_flags
         .enumerate()
-        .map(|(i, start)| start.select(i + 1, 0u32))
+        .map(|(i, start)| start.then(i + 1).otherwise(0u32))
         .inclusive_prefix_scan(MaxU32);
 
     let markers = input
         .iter()
         .enumerate()
-        .map(|(i, byte)| validate::digit(byte).select(0u32, i))
+        .map(|(i, byte)| validate::digit(byte).then(0u32).otherwise(i))
         .exclusive_prefix_scan(MaxU32);
 
     // check number syntax, string escapes and utf-8 in byte order

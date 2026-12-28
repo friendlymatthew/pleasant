@@ -646,6 +646,22 @@ impl_compile!(
 );
 
 impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
+    #[cfg(test)]
+    pub(crate) fn scan_with_scratch(
+        &self,
+        monoid: impl Monoid<Element = O>,
+        kind: crate::prefix_scan::PrefixScanKind,
+        scratch: crate::prefix_scan::BoolScratch,
+    ) -> Stream<'a, O, L> {
+        use crate::prefix_scan::PrefixScanKind::*;
+        let mut scan = match kind {
+            Inclusive => self.expression.inclusive_prefix_scan(monoid),
+            Exclusive => self.expression.exclusive_prefix_scan(monoid),
+        };
+        scan.scratch = scratch;
+        self.defer(scan)
+    }
+
     fn defer<T: StorageType, R: Length>(
         &self,
         operation: impl Operation<T> + 'a,

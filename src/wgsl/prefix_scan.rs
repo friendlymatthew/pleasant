@@ -1,7 +1,11 @@
 use super::{Transform, emit_literal, emit_type, storage};
 use crate::{
-    StorageType, compiled::Kernel, input::InputBinding, layout::KernelLayout,
-    monoid::SymbolicMonoid, prefix_scan::PrefixScanKind,
+    StorageType,
+    compiled::Kernel,
+    input::InputBinding,
+    layout::KernelLayout,
+    monoid::SymbolicMonoid,
+    prefix_scan::{BoolScratch, PrefixScanKind},
 };
 
 const WIDTH: u32 = 256;
@@ -10,6 +14,7 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
     monoid: &SymbolicMonoid<O>,
     kind: PrefixScanKind,
     transform: Option<Transform>,
+    scratch: BoolScratch,
 ) -> Kernel {
     let element = [InputBinding::Element(O::TYPE)];
     let inputs = transform.as_ref().map_or(element.as_slice(), |f| &f.inputs);
@@ -25,9 +30,14 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
 
     let lanes = storage::lanes(O::TYPE);
     let output = emit_type(O::TYPE);
-    let scratch_type = storage::storage_type(O::TYPE);
+    let numeric = matches!(scratch, BoolScratch::U32);
+    let scratch_type = if numeric {
+        storage::storage_type(O::TYPE)
+    } else {
+        output.clone()
+    };
     // Keep boolean scratch entries as 0/1 words, including intermediate tree nodes.
-    let merge = if O::TYPE.packed_bits() == Some(1) {
+    let merge = if numeric && O::TYPE.packed_bits() == Some(1) {
         "select(0u, 1u, combine(scratch[right - stride] != 0u, scratch[right] != 0u))"
     } else {
         "combine(scratch[right - stride], scratch[right])"
@@ -41,8 +51,19 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
         // Each thread scans one word locally. The shared tree scans word totals
         // in independent segments, one per logical block of WIDTH elements.
         let segment = WIDTH / lanes;
-        let word_total = storage::pack(bits, "acc");
-        let word_offset = storage::unpack(bits, "scratch[lane - 1u]".into());
+        let (word_total, word_offset, summaries) = if numeric {
+            (
+                storage::pack(bits, "acc"),
+                storage::unpack(bits, "scratch[lane - 1u]".into()),
+                storage::packed_summaries(bits, segment, segment - 1, |i| format!("scratch[{i}]")),
+            )
+        } else {
+            (
+                "acc".into(),
+                "scratch[lane - 1u]".into(),
+                storage::summaries(O::TYPE, segment, segment - 1),
+            )
+        };
         let prefix = match kind {
             PrefixScanKind::Inclusive => {
                 "acc = combine(acc, value);\n        prefixes[slot] = acc;"
@@ -85,7 +106,7 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
         (
             load,
             store,
-            storage::packed_summaries(bits, segment, segment - 1, |i| format!("scratch[{i}]")),
+            summaries,
             format!("{segment}u"),
             format!("{}u", segment / 4),
             "base",
@@ -285,8 +306,9 @@ mod tests {
             &monoid,
             PrefixScanKind::Inclusive,
             Some(map.transform(vec![InputBinding::Element(Type::U32)])),
+            BoolScratch::U32,
         );
-        let totals = emit_prefix_scan(&monoid, PrefixScanKind::Exclusive, None);
+        let totals = emit_prefix_scan(&monoid, PrefixScanKind::Exclusive, None, BoolScratch::U32);
         let propagate = emit_propagate(&monoid);
 
         for kernel in [&initial, &totals, &propagate] {

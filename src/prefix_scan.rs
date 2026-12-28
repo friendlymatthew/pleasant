@@ -16,10 +16,18 @@ pub(crate) enum PrefixScanKind {
     Exclusive,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BoolScratch {
+    #[cfg(test)]
+    Bool,
+    U32,
+}
+
 pub(crate) struct PrefixScan<O: StorageType> {
     expression: Expression<O>,
     monoid: SymbolicMonoid<O>,
     kind: PrefixScanKind,
+    pub(crate) scratch: BoolScratch,
 }
 
 impl<O: StorageType> Expression<O> {
@@ -36,6 +44,7 @@ impl<O: StorageType> Expression<O> {
             expression: self.clone(),
             monoid: SymbolicMonoid::new(monoid),
             kind,
+            scratch: BoolScratch::U32,
         }
     }
 }
@@ -62,8 +71,9 @@ impl<O: StorageType> PrefixScan<O> {
                 &self.monoid,
                 self.kind,
                 Some(self.expression.transform(inputs)),
+                self.scratch,
             ),
-            wgsl::emit_prefix_scan(&self.monoid, PrefixScanKind::Exclusive, None),
+            wgsl::emit_prefix_scan(&self.monoid, PrefixScanKind::Exclusive, None, self.scratch),
             wgsl::emit_propagate(&self.monoid),
         ]
     }
@@ -570,6 +580,69 @@ mod tests {
 
         assert_eq!(total.to_vec()?, [parity]);
 
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "issue #1: compare both shaders with --ignored --nocapture"]
+    fn diagnose_parity_scratch() -> Result<()> {
+        use crate::Compile;
+        use PrefixScanKind::{Exclusive, Inclusive};
+
+        let gpu = Gpu::new()?;
+        let original: Vec<_> = (0..65539).map(|i| i % 7 == 0 || i % 23 == 1).collect();
+        let mut failed = false;
+        for data in [&original[..], &original[..256], &original[..128]] {
+            let input = Buffer::from_slice(&gpu, data)?;
+            for scratch in [BoolScratch::Bool, BoolScratch::U32] {
+                eprintln!("n={} scratch={scratch:?}", data.len());
+                let stream = input.iter();
+                let graph = (
+                    stream.scan_with_scratch(Parity, Inclusive, scratch),
+                    stream.scan_with_scratch(Parity, Exclusive, scratch),
+                    stream.reduce(Parity),
+                )
+                    .compile()?;
+                let (inc, exc, total) = graph.run()?;
+                let inc = inc.to_vec()?;
+                let exc = exc.to_vec()?;
+
+                let mut parity = false;
+                let mut errors = [0; 2];
+                let mut first = [None; 2];
+                let mut masks = [[0u32; 8]; 2];
+                for (i, &bit) in data.iter().enumerate() {
+                    let before = parity;
+                    parity ^= bit;
+                    for (k, wrong) in [exc[i] != before, inc[i] != parity].into_iter().enumerate() {
+                        if wrong {
+                            errors[k] += 1;
+                            first[k].get_or_insert(i);
+                            if i < 256 {
+                                masks[k][i / 32] |= 1 << (i % 32);
+                            }
+                        }
+                    }
+                }
+                for (k, name) in ["exclusive", "inclusive"].iter().enumerate() {
+                    let words = masks[k]
+                        .iter()
+                        .take(data.len().div_ceil(32))
+                        .map(|m| format!("{m:08x}"))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    eprintln!(
+                        "  {name}: errors={} first={:?} masks={words}",
+                        errors[k], first[k]
+                    );
+                }
+                let correct = total.to_vec()? == [parity];
+                eprintln!("  reduction correct={correct}");
+                failed |= errors != [0, 0] || !correct;
+            }
+        }
+        // Collect both variants' results even when the original scan fails.
+        assert!(!failed, "parity mismatch; see diagnostics above");
         Ok(())
     }
 }

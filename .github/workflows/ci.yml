@@ -79,7 +79,4 @@ jobs:
           cmake --build target/spirv-build --target spirv-val --parallel 4
 
       - name: Validate generated SPIR-V for Vulkan
-        run: |
-          dir="$RUNNER_TEMP/shaders"
-          compgen -G "$dir/*.spv" > /dev/null || { echo "No SPIR-V modules exported"; exit 1; }
-          target/spirv-build/tools/spirv-val --target-env vulkan1.4 "$dir"
+        run: python3 .github/check-spirv.py target/spirv-build/tools/spirv-val "$RUNNER_TEMP/shaders"

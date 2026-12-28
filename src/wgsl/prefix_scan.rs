@@ -25,6 +25,13 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
 
     let lanes = storage::lanes(O::TYPE);
     let output = emit_type(O::TYPE);
+    let scratch_type = storage::storage_type(O::TYPE);
+    // Keep boolean scratch entries as 0/1 words, including intermediate tree nodes.
+    let merge = if O::TYPE.packed_bits() == Some(1) {
+        "select(0u, 1u, combine(scratch[right - stride] != 0u, scratch[right] != 0u))"
+    } else {
+        "combine(scratch[right - stride], scratch[right])"
+    };
     let identity = emit_literal(monoid.identity.into());
     let combine = monoid.combine_wgsl();
 
@@ -34,6 +41,8 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
         // Each thread scans one word locally. The shared tree scans word totals
         // in independent segments, one per logical block of WIDTH elements.
         let segment = WIDTH / lanes;
+        let word_total = storage::pack(bits, "acc");
+        let word_offset = storage::unpack(bits, "scratch[lane - 1u]".into());
         let prefix = match kind {
             PrefixScanKind::Inclusive => {
                 "acc = combine(acc, value);\n        prefixes[slot] = acc;"
@@ -56,14 +65,14 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
         }}
         {prefix}
     }}
-    scratch[lane] = acc;"#
+    scratch[lane] = {word_total};"#
         );
         let combined = storage::pack(bits, "combine(offset, prefixes[slot])");
 
         let store = format!(
             r#"var offset = identity();
         if lane % {segment}u != 0u {{
-            offset = scratch[lane - 1u];
+            offset = {word_offset};
         }}
         var result = 0u;
         for (var slot = 0u; slot < {lanes}u; slot++) {{
@@ -76,7 +85,7 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
         (
             load,
             store,
-            storage::summaries(O::TYPE, segment, segment - 1),
+            storage::packed_summaries(bits, segment, segment - 1, |i| format!("scratch[{i}]")),
             format!("{segment}u"),
             format!("{}u", segment / 4),
             "base",
@@ -123,7 +132,7 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
         r#"{bindings}
 
 const WIDTH = {WIDTH}u;
-var<workgroup> scratch: array<{output}, WIDTH>;
+var<workgroup> scratch: array<{scratch_type}, WIDTH>;
 
 {transform}{combine}
 fn identity() -> {output} {{
@@ -143,7 +152,7 @@ fn main(
     for (var stride = 1u; stride < {limit}; stride *= 2u) {{
         let right = (lane + 1u) * 2u * stride - 1u;
         if right < WIDTH {{
-            scratch[right] = combine(scratch[right - stride], scratch[right]);
+            scratch[right] = {merge};
         }}
         workgroupBarrier();
     }}
@@ -151,7 +160,7 @@ fn main(
     for (var stride = {down_start}; stride > 0u; stride /= 2u) {{
         let right = (lane * 2u + 3u) * stride - 1u;
         if {down_guard} {{
-            scratch[right] = combine(scratch[right - stride], scratch[right]);
+            scratch[right] = {merge};
         }}
         workgroupBarrier();
     }}

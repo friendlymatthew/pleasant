@@ -2,7 +2,7 @@ use super::emit_type;
 use crate::{layout::KernelLayout, types::Type};
 use std::fmt::Write;
 
-fn storage_type(ty: Type) -> String {
+pub(super) fn storage_type(ty: Type) -> String {
     if ty == Type::Bool {
         "u32".into()
     } else {
@@ -129,11 +129,18 @@ pub(super) fn lanes(ty: Type) -> u32 {
 // pack block summaries held in workgroup memory
 pub(super) fn summaries(ty: Type, stride: u32, base: u32) -> String {
     let bits = ty.packed_bits().unwrap_or(32);
+    packed_summaries(bits, stride, base, |i| pack(bits, &format!("scratch[{i}]")))
+}
 
-    (0..lanes(ty))
+pub(super) fn packed_summaries(
+    bits: u32,
+    stride: u32,
+    base: u32,
+    read: impl Fn(u32) -> String,
+) -> String {
+    (0..32 / bits)
         .map(|slot| {
-            let index = slot * stride + base;
-            let value = pack(bits, &format!("scratch[{index}]"));
+            let value = read(slot * stride + base);
 
             format!("({value} << {}u)", slot * bits)
         })

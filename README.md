@@ -2,6 +2,8 @@
 
 Build GPU compute pipelines in Rust with iterator-style operations
 
+[Documentation](https://docs.rs/pleasant/latest/pleasant/index.html)<br>
+
 This library aims to make expressing parallel algorithms on the GPU both pleasant and performant by providing a small set of composable parallel primitives that compile down to WGSL compute shaders. 
 
 One of the nice properties of parallel algorithms is how frequently seemingly unrelated problems can be expressed in terms of the same handful of primitives. A parallel prefix scan is used in stream compaction, radix sort, run length encoding, and [even JSON parsing](https://chunkofcoal.com/posts/gpu-json). These primitives are expressive enough to solve a wide range of problems, including those Raph Levien calls _humblingly parallel_. [See more examples](https://github.com/friendlymatthew/pleasant/tree/main/examples)

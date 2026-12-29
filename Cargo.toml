@@ -26,3 +26,7 @@ naga = { version = "31", features = ["wgsl-in", "spv-out"] }
 [[bench]]
 name = "prefix_scan"
 harness = false
+
+[[bench]]
+name = "filter"
+harness = false

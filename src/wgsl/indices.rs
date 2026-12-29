@@ -8,7 +8,7 @@ pub(crate) fn emit_indices(flags: InputBinding) -> Kernel {
     let count = storage::count(&layout, "flags");
     let workgroup_size = 256;
 
-    let items_per_thread = 8;
+    let items_per_thread = 4;
     let source = format!(
         r#"{bindings}
 

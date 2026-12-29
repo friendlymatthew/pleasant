@@ -48,39 +48,39 @@ VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-e884bccc84560f0b.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-f251ce0a164872fc.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-feacfa2a8c387b17.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-009f67289aa81154.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-04ffe18179a0ff18.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-106cab7ebb393b75.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-1490837953a5bd59.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-1e1e086a9f99f235.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-22f6083049242aff.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-294b89d04260f5b8.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-17fa7d067c35d204.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-24bc29d643d222e3.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-304b00c4ee641baa.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-34ece7ff2c9c7706.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-358b0d544b0b125f.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-4066b9f7105fdd03.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-42442e1427dab0da.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-48607c2ed5451a52.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-489736ed49135fbb.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-4d8cef229fb7ad0f.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-5d2329016b4824fb.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-5f8ec4dd1ca0d296.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-325f5a6304276350.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-33f3421e6308f851.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-3ebb97ae4fec26cb.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-3ed0aada78987ec8.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-4a48422c0f969c12.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-4d2ec7a41edce91d.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-5320bff1f10eb7bb.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-5906d6871fd2aad0.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-5f808bf45b3ffdee.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-66aa1e2a2de00bb9.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-71d5e0a62aed7eb7.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-751a7c75391a48f7.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-7c53de09225a8324.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-87b6b690ef6e6ed7.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-8e063495b7f971d9.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-917b750f12b0bcd6.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-919156b900bbbc46.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-92093d58cb19fa83.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-80f72911833a64ab.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-97b1dab47941fef2.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-983b105bbd4a3562.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-990b573086d5f484.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-99695cb6f05339cf.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-9970f9daa23e2c54.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-b27a1f90fd56ac4e.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-9e88a6869e96a9ff.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-a02e92aeac7b923b.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-a7473de9de49cf21.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-be5031817bb881be.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-bf89b596f4326938.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-d2357e17123ca914.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-d3a4e97c34e2dac5.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-d56c25c144c0d39f.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-d77abe5d73a89d52.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-e1dd1188706f6978.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-ec0e10808ebb7654.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-ef3a46876d232615.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-ed11d618e82decd3.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-f3e93391eb258847.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-f6dd0b9796e6d060.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-f72ba8b4c039577a.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-fbbd28b91b0a7b7a.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-06e1e9a8454caff8.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-23c4e408814bc607.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-2b2d3468395422f1.spv
@@ -102,15 +102,15 @@ VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-ff3beb2be01ee0d6.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-ffc3a8ec6ab89281.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-07356a4f38e7184f.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-0dbc78c91de5c5cb.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-24e54386ca8564f6.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-34dce3296099080c.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-37874af8e36a0de4.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-37953bc39e3ec5b9.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-3d390914259368ae.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-413cc62850a556f3.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-8d8b787806139296.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-fec6e83d880b59f9.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-4509fb411d3adee9.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-4d168418cca76a33.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-7fdb23fb96f71fd9.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-8263b0caac85e3ad.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-9add18aca7606829.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-ccab7a07fdf8a024.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-d6004e73aeb01a3c.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant search summaries-0b377042beb60926.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant search summaries-0e6ca33fab2231da.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant search summaries-2af24bbffba2016b.spv

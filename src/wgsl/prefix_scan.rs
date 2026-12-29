@@ -3,8 +3,42 @@ use crate::{
     StorageType, compiled::Kernel, input::InputBinding, layout::KernelLayout,
     monoid::SymbolicMonoid, prefix_scan::PrefixScanKind,
 };
+use std::fmt::Write;
 
 const WIDTH: u32 = 256;
+
+// unroll the tree for unpacked types
+fn emit_tree() -> String {
+    let mut source = String::new();
+    let strides = (0..WIDTH.ilog2()).map(|i| 1u32 << i);
+
+    let mut level = |stride: u32, first: u32| {
+        let step = 2 * stride;
+        let active = (WIDTH - first).div_ceil(step);
+
+        writeln!(
+            source,
+            r#"    if lane < {active}u {{
+        let right = lane * {step}u + {first}u;
+        scratch[right] = combine(scratch[right - {stride}u], scratch[right]);
+    }}
+    workgroupBarrier();"#
+        )
+        .unwrap();
+    };
+
+    // upsweep
+    for stride in strides.clone() {
+        level(stride, 2 * stride - 1);
+    }
+
+    // downsweep, skips the root
+    for stride in strides.rev().skip(1) {
+        level(stride, 3 * stride - 1);
+    }
+
+    source
+}
 
 pub(crate) fn emit_prefix_scan<O: StorageType>(
     monoid: &SymbolicMonoid<O>,
@@ -26,13 +60,12 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
     let lanes = storage::lanes(O::TYPE);
     let output = emit_type(O::TYPE);
     let scratch_type = storage::storage_type(O::TYPE);
-    let merge = storage::scratch_combine(O::TYPE, "right - stride", "right");
     let identity = emit_literal(monoid.identity.into());
     let combine = monoid.combine_wgsl();
 
     let (transform, value) = Transform::load(transform, &layout);
 
-    let (load, store, total, limit, down_start, guard) = if let Some(bits) = O::TYPE.packed_bits() {
+    let (load, store, total, tree, guard) = if let Some(bits) = O::TYPE.packed_bits() {
         // Each thread scans one word locally. The shared tree scans word totals
         // in independent segments, one per logical block of WIDTH elements.
         let segment = WIDTH / lanes;
@@ -77,12 +110,32 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
         }}
         output[word] = result;"#
         );
+
+        let merge = storage::scratch_combine(O::TYPE, "right - stride", "right");
+        let down_start = segment / 4;
+        let tree = format!(
+            r#"    for (var stride = 1u; stride < {segment}u; stride *= 2u) {{
+        let right = (lane + 1u) * 2u * stride - 1u;
+        if right < WIDTH {{
+            scratch[right] = {merge};
+        }}
+        workgroupBarrier();
+    }}
+
+    for (var stride = {down_start}u; stride > 0u; stride /= 2u) {{
+        let right = (lane * 2u + 3u) * stride - 1u;
+        if right < WIDTH && right % {segment}u >= stride {{
+            scratch[right] = {merge};
+        }}
+        workgroupBarrier();
+    }}
+"#
+        );
         (
             load,
             store,
             storage::summaries(O::TYPE, segment, segment - 1),
-            format!("{segment}u"),
-            format!("{}u", segment / 4),
+            tree,
             "base",
         )
     } else {
@@ -110,16 +163,9 @@ pub(crate) fn emit_prefix_scan<O: StorageType>(
             load,
             store.into(),
             "scratch[WIDTH - 1u]".into(),
-            "WIDTH".into(),
-            "WIDTH / 4u".into(),
+            emit_tree(),
             "i",
         )
-    };
-
-    let down_guard = if lanes == 1 {
-        "right < WIDTH".to_string()
-    } else {
-        format!("right < WIDTH && right % {}u >= stride", WIDTH / lanes)
     };
 
     // the Brent–Kung algorithm builds inclusive prefixes in shared memory
@@ -144,22 +190,7 @@ fn main(
     {load}
     workgroupBarrier();
 
-    for (var stride = 1u; stride < {limit}; stride *= 2u) {{
-        let right = (lane + 1u) * 2u * stride - 1u;
-        if right < WIDTH {{
-            scratch[right] = {merge};
-        }}
-        workgroupBarrier();
-    }}
-
-    for (var stride = {down_start}; stride > 0u; stride /= 2u) {{
-        let right = (lane * 2u + 3u) * stride - 1u;
-        if {down_guard} {{
-            scratch[right] = {merge};
-        }}
-        workgroupBarrier();
-    }}
-
+{tree}
     if {guard} < count {{
         {store}
     }}
@@ -340,21 +371,81 @@ mod tests {
             scratch[lane] = value;
             workgroupBarrier();
 
-            for (var stride = 1u; stride < WIDTH; stride *= 2u) {
-                let right = (lane + 1u) * 2u * stride - 1u;
-                if right < WIDTH {
-                    scratch[right] = combine(scratch[right - stride], scratch[right]);
-                }
-                workgroupBarrier();
+            if lane < 128u {
+                let right = lane * 2u + 1u;
+                scratch[right] = combine(scratch[right - 1u], scratch[right]);
             }
-
-            for (var stride = WIDTH / 4u; stride > 0u; stride /= 2u) {
-                let right = (lane * 2u + 3u) * stride - 1u;
-                if right < WIDTH {
-                    scratch[right] = combine(scratch[right - stride], scratch[right]);
-                }
-                workgroupBarrier();
+            workgroupBarrier();
+            if lane < 64u {
+                let right = lane * 4u + 3u;
+                scratch[right] = combine(scratch[right - 2u], scratch[right]);
             }
+            workgroupBarrier();
+            if lane < 32u {
+                let right = lane * 8u + 7u;
+                scratch[right] = combine(scratch[right - 4u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 16u {
+                let right = lane * 16u + 15u;
+                scratch[right] = combine(scratch[right - 8u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 8u {
+                let right = lane * 32u + 31u;
+                scratch[right] = combine(scratch[right - 16u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 4u {
+                let right = lane * 64u + 63u;
+                scratch[right] = combine(scratch[right - 32u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 2u {
+                let right = lane * 128u + 127u;
+                scratch[right] = combine(scratch[right - 64u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 1u {
+                let right = lane * 256u + 255u;
+                scratch[right] = combine(scratch[right - 128u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 1u {
+                let right = lane * 128u + 191u;
+                scratch[right] = combine(scratch[right - 64u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 3u {
+                let right = lane * 64u + 95u;
+                scratch[right] = combine(scratch[right - 32u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 7u {
+                let right = lane * 32u + 47u;
+                scratch[right] = combine(scratch[right - 16u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 15u {
+                let right = lane * 16u + 23u;
+                scratch[right] = combine(scratch[right - 8u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 31u {
+                let right = lane * 8u + 11u;
+                scratch[right] = combine(scratch[right - 4u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 63u {
+                let right = lane * 4u + 5u;
+                scratch[right] = combine(scratch[right - 2u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 127u {
+                let right = lane * 2u + 2u;
+                scratch[right] = combine(scratch[right - 1u], scratch[right]);
+            }
+            workgroupBarrier();
 
             if i < count {
                 output[i] = scratch[lane];
@@ -405,21 +496,81 @@ mod tests {
             scratch[lane] = value;
             workgroupBarrier();
 
-            for (var stride = 1u; stride < WIDTH; stride *= 2u) {
-                let right = (lane + 1u) * 2u * stride - 1u;
-                if right < WIDTH {
-                    scratch[right] = combine(scratch[right - stride], scratch[right]);
-                }
-                workgroupBarrier();
+            if lane < 128u {
+                let right = lane * 2u + 1u;
+                scratch[right] = combine(scratch[right - 1u], scratch[right]);
             }
-
-            for (var stride = WIDTH / 4u; stride > 0u; stride /= 2u) {
-                let right = (lane * 2u + 3u) * stride - 1u;
-                if right < WIDTH {
-                    scratch[right] = combine(scratch[right - stride], scratch[right]);
-                }
-                workgroupBarrier();
+            workgroupBarrier();
+            if lane < 64u {
+                let right = lane * 4u + 3u;
+                scratch[right] = combine(scratch[right - 2u], scratch[right]);
             }
+            workgroupBarrier();
+            if lane < 32u {
+                let right = lane * 8u + 7u;
+                scratch[right] = combine(scratch[right - 4u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 16u {
+                let right = lane * 16u + 15u;
+                scratch[right] = combine(scratch[right - 8u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 8u {
+                let right = lane * 32u + 31u;
+                scratch[right] = combine(scratch[right - 16u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 4u {
+                let right = lane * 64u + 63u;
+                scratch[right] = combine(scratch[right - 32u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 2u {
+                let right = lane * 128u + 127u;
+                scratch[right] = combine(scratch[right - 64u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 1u {
+                let right = lane * 256u + 255u;
+                scratch[right] = combine(scratch[right - 128u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 1u {
+                let right = lane * 128u + 191u;
+                scratch[right] = combine(scratch[right - 64u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 3u {
+                let right = lane * 64u + 95u;
+                scratch[right] = combine(scratch[right - 32u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 7u {
+                let right = lane * 32u + 47u;
+                scratch[right] = combine(scratch[right - 16u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 15u {
+                let right = lane * 16u + 23u;
+                scratch[right] = combine(scratch[right - 8u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 31u {
+                let right = lane * 8u + 11u;
+                scratch[right] = combine(scratch[right - 4u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 63u {
+                let right = lane * 4u + 5u;
+                scratch[right] = combine(scratch[right - 2u], scratch[right]);
+            }
+            workgroupBarrier();
+            if lane < 127u {
+                let right = lane * 2u + 2u;
+                scratch[right] = combine(scratch[right - 1u], scratch[right]);
+            }
+            workgroupBarrier();
 
             if i < count {
                 if lane == 0u {

@@ -279,6 +279,11 @@ impl<'a, T: Integer> Expr<'a, T> {
         self.unary(UnOp::Clz)
     }
 
+    /// Returns the number of leading set bits in `self`.
+    pub fn leading_ones(self) -> Self {
+        (!self).leading_zeros()
+    }
+
     /// Returns the number of trailing zero bits in `self`.
     pub fn trailing_zeros(self) -> Self {
         self.unary(UnOp::Ctz)

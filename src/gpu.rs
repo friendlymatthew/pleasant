@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+#[cfg(target_os = "linux")]
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// A handle to a wgpu device and its submission queue.
@@ -11,21 +12,28 @@ pub struct Gpu {
 impl Gpu {
     /// Selects a native adapter and opens a device with default limits.
     pub fn new() -> Result<Self> {
-        // Workarounds for NVIDIA's Linux driver (580.178.04 on a GB10), where tests running on more
-        // than one thread crashed or hung:
-        // - One instance for the whole process, never dropped. Dropping the last Vulkan instance
-        //   and creating a new one while another thread does the same jumps to a null pointer
-        //   inside the driver's `vk_icdNegotiateLoaderICDInterfaceVersion`.
-        // - No OpenGL backend. `eglDestroyContext` on one thread while another is in
-        //   `vkDestroyDevice` deadlocks inside the driver.
-        // - One pipeline compiled at a time (see `compiling`). Creating a device compiles one too.
-        static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
+        #[cfg(not(target_os = "linux"))]
+        let instance = wgpu::Instance::default();
 
-        let instance = INSTANCE.get_or_init(|| {
-            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-            descriptor.backends = wgpu::Backends::PRIMARY;
-            wgpu::Instance::new(descriptor)
-        });
+        #[cfg(target_os = "linux")]
+        let instance = {
+            // Workarounds for NVIDIA's Linux driver (580.178.04 on a GB10), where tests running on more
+            // than one thread crashed or hung:
+            // - One instance for the whole process, never dropped. Dropping the last Vulkan instance
+            //   and creating a new one while another thread does the same jumps to a null pointer
+            //   inside the driver's `vk_icdNegotiateLoaderICDInterfaceVersion`.
+            // - No OpenGL backend. `eglDestroyContext` on one thread while another is in
+            //   `vkDestroyDevice` deadlocks inside the driver.
+            // - One pipeline compiled at a time (see `compiling`). Creating a device compiles one too.
+            static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
+
+            INSTANCE.get_or_init(|| {
+                let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+                descriptor.backends = wgpu::Backends::PRIMARY;
+                wgpu::Instance::new(descriptor)
+            })
+        };
+        #[cfg(target_os = "linux")]
         let _compiling = compiling();
 
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
@@ -95,6 +103,7 @@ impl Gpu {
 ///
 /// Two threads inside `vkCreateComputePipelines` at the same moment, each on its own device,
 /// crashed in NVIDIA's Linux driver (580.178.04 on a GB10).
+#[cfg(target_os = "linux")]
 pub(crate) fn compiling() -> MutexGuard<'static, ()> {
     static COMPILING: Mutex<()> = Mutex::new(());
 

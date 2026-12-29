@@ -30,3 +30,7 @@ harness = false
 [[bench]]
 name = "filter"
 harness = false
+
+[[bench]]
+name = "reduce"
+harness = false

@@ -1,6 +1,5 @@
 use criterion::{Criterion, criterion_group, criterion_main};
 use pleasant::{Buffer, Gpu};
-use std::time::Duration;
 
 const N: usize = 32_000_000;
 
@@ -37,13 +36,6 @@ fn filter(c: &mut Criterion) {
     }
 }
 
-criterion_group! {
-    name = benches;
-    config = Criterion::default()
-        .sample_size(20)
-        .warm_up_time(Duration::from_secs(1))
-        .measurement_time(Duration::from_secs(2));
-    targets = filter
-}
+criterion_group!(benches, filter);
 
 criterion_main!(benches);

@@ -7,7 +7,7 @@ use crate::{
     types::Integer,
 };
 use anyhow::{Result, ensure};
-use std::{cell::OnceCell, marker::PhantomData, rc::Rc};
+use std::{cell::OnceCell, marker::PhantomData, panic::Location, rc::Rc};
 
 /// A lazy sequence of parallel operations on GPU-resident data.
 ///
@@ -49,15 +49,18 @@ pub struct Stream<'a, O: Shape, L: Length = Fixed> {
     inputs: Rc<[Input<'a>]>,
     expression: Expression<O>,
     lookup_id: OnceCell<ProducerId>,
+    location: &'static Location<'static>,
 }
 
 impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
+    #[track_caller]
     fn new(gpu: &'a Gpu, inputs: Rc<[Input<'a>]>, expression: Expression<O>) -> Self {
         Self {
             gpu,
             inputs,
             expression,
             lookup_id: OnceCell::new(),
+            location: Location::caller(),
             length: PhantomData,
         }
     }
@@ -82,6 +85,7 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     /// # Ok(())
     /// # }
     /// ```
+    #[track_caller]
     pub fn enumerate(&self) -> Stream<'a, (u32, O), L>
     where
         O::Ids: Clone,
@@ -116,6 +120,7 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     /// # Ok(())
     /// # }
     /// ```
+    #[track_caller]
     pub fn zip<'b, P: Shape>(&self, right: &Stream<'b, P, L>) -> Stream<'b, (O, P), L>
     where
         'a: 'b,
@@ -175,6 +180,7 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     ///     let _ = input.iter().with_buffer(table).map(|(i, b)| b.get(i).unwrap_or(0u32));
     /// }
     /// ```
+    #[track_caller]
     pub fn with_buffer<'b, T: StorageType>(
         &self,
         buffer: &'b Buffer<T, impl Length>,
@@ -211,6 +217,7 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     /// # Ok(())
     /// # }
     /// ```
+    #[track_caller]
     pub fn with_stream<'b, T: StorageType>(
         &self,
         values: &Stream<'b, T, impl Length>,
@@ -222,6 +229,7 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
         self.with_lookup(values.lookup_source())
     }
 
+    #[track_caller]
     fn with_lookup<'b, T: StorageType>(&self, source: Source<'b>) -> Stream<'b, (O, Buffer<T>), L>
     where
         'a: 'b,
@@ -257,6 +265,7 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     /// # Ok(())
     /// # }
     /// ```
+    #[track_caller]
     pub fn map<'e, R: IntoShape>(
         &'e self,
         f: impl FnOnce(O::View<'e>) -> R,
@@ -309,6 +318,7 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
     /// # Ok(())
     /// # }
     /// ```
+    #[track_caller]
     pub fn filter<'e>(
         &'e self,
         predicate: impl FnOnce(O::View<'e>) -> Expr<'e, bool>,
@@ -356,6 +366,7 @@ impl<'a, A: StorageType, B: StorageType, L: Length> Stream<'a, (A, B), L> {
     /// # Ok(())
     /// # }
     /// ```
+    #[track_caller]
     pub fn unzip(&self) -> (Stream<'a, A, L>, Stream<'a, B, L>) {
         let [left, right] = Source::pair(self.inputs.clone(), self.expression.clone());
 
@@ -387,6 +398,7 @@ impl<'a, L: Length> Stream<'a, u32, L> {
     /// # Ok(())
     /// # }
     /// ```
+    #[track_caller]
     pub fn gather<'b, T: StorageType>(
         &self,
         values: &Stream<'b, T, impl Length>,
@@ -432,12 +444,14 @@ impl<'a, T: StorageType + Integer, L: Length> Stream<'a, T, L> {
     ///     let _ = input.iter().map(|x| x.cast::<u32>());
     /// }
     /// ```
+    #[track_caller]
     pub fn cast<U: StorageType + Integer>(&self) -> Stream<'a, U, L> {
         self.map(|x| x.cast::<U>())
     }
 }
 
 impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
+    #[track_caller]
     fn from_source(gpu: &'a Gpu, source: Source<'a>) -> Self {
         Self::new(
             gpu,
@@ -446,6 +460,7 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
         )
     }
 
+    #[track_caller]
     pub(crate) fn from_buffer(buffer: &'a Buffer<O, L>) -> Self {
         Stream::new(
             &buffer.allocation.gpu,
@@ -465,7 +480,12 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
         // only the identity lives on the stream, the allocation belongs to the builder
         let id = *self.lookup_id.get_or_init(ProducerId::new);
 
-        Source::deferred(id, self.inputs.clone(), self.expression.clone())
+        Source::deferred(
+            id,
+            self.inputs.clone(),
+            self.expression.clone(),
+            self.location,
+        )
     }
 
     /// Prepare this output in a fresh graph or use [`Compile`] to share work across outputs.
@@ -533,6 +553,7 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
                 &self.inputs,
                 &self.expression,
                 self.lookup_id.get().copied(),
+                self.location,
                 output,
             )?
             .with_length()
@@ -646,6 +667,7 @@ impl_compile!(
 );
 
 impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
+    #[track_caller]
     fn defer<T: StorageType, R: Length>(
         &self,
         operation: impl Operation<T> + 'a,
@@ -690,6 +712,7 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     ///     let _ = input.iter().find_previous(pleasant::monoid::MinU32, |a, b| a + b);
     /// }
     /// ```
+    #[track_caller]
     pub fn find_previous(
         &self,
         monoid: impl Monoid<Element = O>,
@@ -719,6 +742,7 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     /// # Ok(())
     /// # }
     /// ```
+    #[track_caller]
     pub fn find_previous_if(
         &self,
         monoid: impl Monoid<Element = O>,
@@ -760,6 +784,7 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     ///     let _ = input.iter().reduce(pleasant::monoid::BitOrU32);
     /// }
     /// ```
+    #[track_caller]
     pub fn reduce(&self, monoid: impl Monoid<Element = O>) -> Stream<'a, O> {
         self.defer(self.expression.reduce(monoid))
     }
@@ -786,6 +811,7 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     /// # Ok(())
     /// # }
     /// ```
+    #[track_caller]
     pub fn inclusive_prefix_scan(&self, monoid: impl Monoid<Element = O>) -> Stream<'a, O, L> {
         self.defer(self.expression.inclusive_prefix_scan(monoid))
     }
@@ -821,6 +847,7 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     ///     let _ = input.iter().exclusive_prefix_scan(pleasant::monoid::BitXorU32);
     /// }
     /// ```
+    #[track_caller]
     pub fn exclusive_prefix_scan(&self, monoid: impl Monoid<Element = O>) -> Stream<'a, O, L> {
         self.defer(self.expression.exclusive_prefix_scan(monoid))
     }

@@ -66,11 +66,17 @@ impl<'a> Input<'a> {
         }
     }
 
+    #[track_caller]
     pub(crate) fn deferred<T: StorageType>(
         inputs: Rc<[Self]>,
         operation: impl Operation<T> + 'a,
     ) -> Self {
-        Self::from_source::<T>(Source::deferred(ProducerId::new(), inputs, operation))
+        Self::from_source::<T>(Source::deferred(
+            ProducerId::new(),
+            inputs,
+            operation,
+            std::panic::Location::caller(),
+        ))
     }
 
     pub(crate) fn source(&self) -> &Source<'a> {

@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::Result;
 use std::{
+    panic::Location,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -57,22 +58,25 @@ impl<'a> Source<'a> {
         id: ProducerId,
         inputs: Rc<[Input<'a>]>,
         operation: impl Operation<T> + 'a,
+        location: &'static Location<'static>,
     ) -> Self {
         Self::Deferred(Producer {
             id,
             prepare: Rc::new(move |builder, destination| {
                 let output = destination.map(Allocation::typed::<T>).transpose()?;
                 Ok(builder
-                    .record(&inputs, &operation, output.as_ref())?
+                    .record(&inputs, &operation, location, output.as_ref())?
                     .allocation)
             }),
         })
     }
 
+    #[track_caller]
     pub(crate) fn pair<A: StorageType, B: StorageType>(
         inputs: Rc<[Input<'a>]>,
         expression: Expression<(A, B)>,
     ) -> [Self; 2] {
+        let location = Location::caller();
         let ids = [ProducerId::new(), ProducerId::new()];
 
         std::array::from_fn(|side| {
@@ -82,7 +86,7 @@ impl<'a> Source<'a> {
             Self::Deferred(Producer {
                 id: ids[side],
                 prepare: Rc::new(move |builder, destination| {
-                    builder.record_pair(&inputs, &expression, ids, side, destination)
+                    builder.record_pair(&inputs, &expression, ids, side, location, destination)
                 }),
             })
         })

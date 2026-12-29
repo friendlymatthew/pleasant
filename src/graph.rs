@@ -1,5 +1,5 @@
 use anyhow::{Result, ensure};
-use std::collections::HashMap;
+use std::{collections::HashMap, panic::Location};
 
 use crate::{
     Buffer, Expression, Gpu, StorageType,
@@ -8,6 +8,13 @@ use crate::{
     input::{self, BoundInput, Input, InputBinding},
     source::{Producer, ProducerId, Source},
 };
+
+#[derive(Debug)]
+pub(crate) struct Stage {
+    pub(crate) name: &'static str,
+    pub(crate) location: Option<&'static Location<'static>>,
+    pub(crate) commands: Commands,
+}
 
 /// A compiled, reusable GPU computation with fixed buffer bindings.
 ///
@@ -23,7 +30,7 @@ use crate::{
 pub struct ComputeGraph<O> {
     outputs: O,
     gpu: Gpu,
-    stages: Vec<(&'static str, Commands)>,
+    stages: Vec<Stage>,
 }
 
 impl<O: Clone> ComputeGraph<O> {
@@ -31,7 +38,7 @@ impl<O: Clone> ComputeGraph<O> {
     pub fn dispatch_count(&self) -> usize {
         self.stages
             .iter()
-            .map(|(_, commands)| commands.dispatches().len())
+            .map(|stage| stage.commands.dispatches().len())
             .sum()
     }
 
@@ -42,15 +49,15 @@ impl<O: Clone> ComputeGraph<O> {
     pub fn shaders(&self) -> impl Iterator<Item = (&'static str, &str)> {
         self.stages
             .iter()
-            .flat_map(|(_, commands)| commands.dispatches())
+            .flat_map(|stage| stage.commands.dispatches())
             .map(|dispatch| (dispatch.label, dispatch.kernel.source.as_str()))
     }
 
     /// Record the stages and return handles to their output buffers.
     /// Submit the encoder before reading the results.
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) -> O {
-        for (_, stage) in &self.stages {
-            stage.encode(encoder);
+        for stage in &self.stages {
+            stage.commands.encode(encoder);
         }
         self.outputs.clone()
     }
@@ -124,7 +131,7 @@ pub(crate) struct ComputeGraphBuilder {
     cache: HashMap<ProducerId, Allocation>,
     destination: Option<wgpu::Buffer>,
     gpu: Gpu,
-    stages: Vec<(&'static str, Commands)>,
+    stages: Vec<Stage>,
 }
 
 impl ComputeGraphBuilder {
@@ -137,9 +144,18 @@ impl ComputeGraphBuilder {
         }
     }
 
-    pub(crate) fn push(&mut self, name: &'static str, commands: Commands) {
+    pub(crate) fn push(
+        &mut self,
+        name: &'static str,
+        location: Option<&'static Location<'static>>,
+        commands: Commands,
+    ) {
         if !commands.is_empty() {
-            self.stages.push((name, commands));
+            self.stages.push(Stage {
+                name,
+                location,
+                commands,
+            });
         }
     }
 
@@ -160,6 +176,7 @@ impl ComputeGraphBuilder {
         inputs: &[Input<'_>],
         expression: &Expression<T>,
         lookup_id: Option<ProducerId>,
+        location: &'static Location<'static>,
         destination: Option<&Buffer<T>>,
     ) -> Result<Buffer<T>> {
         // check the final destination against inputs of every upstream stage
@@ -180,12 +197,14 @@ impl ComputeGraphBuilder {
         {
             return self
                 .cached(id, |builder| {
-                    Ok(builder.record(inputs, expression, None)?.allocation)
+                    Ok(builder
+                        .record(inputs, expression, location, None)?
+                        .allocation)
                 })?
                 .typed();
         }
 
-        self.record(inputs, expression, destination)
+        self.record(inputs, expression, location, destination)
     }
 
     fn resolve(&mut self, source: &Source<'_>) -> Result<Allocation> {
@@ -270,6 +289,7 @@ impl ComputeGraphBuilder {
         expression: &Expression<(A, B)>,
         ids: [ProducerId; 2],
         side: usize,
+        location: &'static Location<'static>,
         destination: Option<&Allocation>,
     ) -> Result<Allocation> {
         let resolved = self.resolve_inputs(inputs)?;
@@ -302,7 +322,7 @@ impl ComputeGraphBuilder {
                 &[&left.allocation, &right.allocation],
             )?;
 
-            self.push("unzip", Commands::Compute(vec![dispatch]));
+            self.push("unzip", Some(location), Commands::Compute(vec![dispatch]));
         }
 
         // the normal producer cache stores the requested side on return
@@ -316,6 +336,7 @@ impl ComputeGraphBuilder {
         &mut self,
         inputs: &[Input<'_>],
         operation: &impl Operation<T>,
+        location: &'static Location<'static>,
         destination: Option<&Buffer<T>>,
     ) -> Result<Buffer<T>> {
         let reuse_first = destination.is_none()
@@ -346,6 +367,7 @@ impl ComputeGraphBuilder {
         if !output.is_empty() {
             self.push(
                 operation.name(),
+                Some(location),
                 operation.prepare(&self.gpu, &inputs, &output)?,
             );
         }

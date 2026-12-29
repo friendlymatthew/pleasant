@@ -283,6 +283,7 @@ impl<T: StorageType, L: Length> Buffer<T, L> {
     /// # Ok(())
     /// # }
     /// ```
+    #[track_caller]
     pub fn iter(&self) -> Stream<'_, T, L> {
         Stream::from_buffer(self)
     }

@@ -268,6 +268,7 @@ mod tests {
         let mut builder = ComputeGraphBuilder::new(&gpu);
         builder.push(
             "reduce",
+            None,
             reduction.prepare_with_configs(
                 &gpu,
                 &[BoundInput::new(&input)],
@@ -335,6 +336,7 @@ mod tests {
         let mut builder = ComputeGraphBuilder::new(&gpu);
         builder.push(
             "reduce",
+            None,
             reduction.prepare_with_configs(
                 &gpu,
                 &[BoundInput::new(&input)],
@@ -465,8 +467,8 @@ mod tests {
         let compute = double.prepare(&gpu, &[BoundInput::new(&input)], &output)?;
 
         let mut builder = ComputeGraphBuilder::new(&gpu);
-        builder.push("copy", copy);
-        builder.push("map", compute);
+        builder.push("copy", None, copy);
+        builder.push("map", None, compute);
         let graph = builder.finish(output.clone());
 
         assert_eq!(graph.dispatch_count(), 1);

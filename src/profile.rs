@@ -3,11 +3,13 @@ use crate::{
     buffer::{create_buffer, map_read},
     execution::Commands,
     gpu::capture_errors,
+    graph::Stage,
 };
 use anyhow::{Context, Result};
 use std::{
     fmt,
     ops::Range,
+    panic::Location,
     time::{Duration, Instant},
 };
 use wgpu::BufferUsages;
@@ -15,7 +17,8 @@ use wgpu::BufferUsages;
 /// Performance measurements for a single graph execution.
 ///
 /// Display with `{profile}` for a stage summary or `{profile:#}` to include
-/// individual dispatches. Each percentage is a share of [`Profile::gpu_time`].
+/// source locations and individual dispatches. Each percentage is a share
+/// of [`Profile::gpu_time`].
 #[derive(Debug, Clone)]
 pub struct Profile {
     /// Encoding, submission and waiting for completion.
@@ -32,6 +35,10 @@ pub struct Profile {
 pub struct StageProfile {
     /// The name of the compiled operation.
     pub name: &'static str,
+    /// Call site of the operation that produced this stage, when available.
+    /// Fused expressions share the final operation's location.
+    /// Use `#[track_caller]` on helper functions to report their caller instead.
+    pub location: Option<&'static Location<'static>>,
     /// Compute dispatches in execution order, empty for copy-only stages.
     pub dispatches: Vec<DispatchProfile>,
 }
@@ -98,15 +105,16 @@ impl fmt::Display for Profile {
             _ => "n/a".to_owned(),
         };
 
+        let heading = if f.alternate() { "  location" } else { "" };
         writeln!(
             f,
-            "{:<32} {:>10} {:>13} {:>10}",
+            "{:<32} {:>10} {:>13} {:>10}{heading}",
             "stage", "dispatches", "gpu time", "% total"
         )?;
 
         for stage in &self.stages {
             let gpu_time = stage.gpu_time();
-            writeln!(
+            write!(
                 f,
                 "{:<32} {:>10} {:>13} {:>10}",
                 stage.name,
@@ -114,6 +122,13 @@ impl fmt::Display for Profile {
                 time(gpu_time),
                 percent(gpu_time)
             )?;
+
+            if f.alternate()
+                && let Some(location) = stage.location
+            {
+                write!(f, "  {location}")?;
+            }
+            writeln!(f)?;
 
             if f.alternate() {
                 for dispatch in &stage.dispatches {
@@ -197,13 +212,14 @@ impl Timestamps {
         }))
     }
 
-    fn encode(&self, encoder: &mut wgpu::CommandEncoder, stages: &[(&str, Commands)]) {
+    fn encode(&self, encoder: &mut wgpu::CommandEncoder, stages: &[Stage]) {
         let mut pairs = self
             .queries
             .iter()
             .flat_map(|set| (0..set.count()).step_by(2).map(move |index| (set, index)));
 
-        for (_, commands) in stages {
+        for stage in stages {
+            let commands = &stage.commands;
             let Commands::Compute(dispatches) = commands else {
                 commands.encode(encoder);
                 continue;
@@ -286,16 +302,12 @@ fn relative_timestamps(
     })
 }
 
-pub(crate) fn run(
-    gpu: &Gpu,
-    stages: &[(&'static str, Commands)],
-    dispatch_count: usize,
-) -> Result<Profile> {
+pub(crate) fn run(gpu: &Gpu, stages: &[Stage], dispatch_count: usize) -> Result<Profile> {
     let timestamps = Timestamps::new(gpu.device(), dispatch_count)?;
     let mut reports = Vec::with_capacity(stages.len());
 
-    for &(name, ref commands) in stages {
-        let dispatches = match commands {
+    for stage in stages {
+        let dispatches = match &stage.commands {
             Commands::Compute(items) => items
                 .iter()
                 .map(|item| DispatchProfile {
@@ -306,7 +318,11 @@ pub(crate) fn run(
             Commands::CopyIdentity { .. } => Vec::new(),
         };
 
-        reports.push(StageProfile { name, dispatches });
+        reports.push(StageProfile {
+            name: stage.name,
+            location: stage.location,
+            dispatches,
+        });
     }
 
     // drain pending uploads and earlier runs outside the measured interval
@@ -318,8 +334,8 @@ pub(crate) fn run(
             if let Some(timestamps) = &timestamps {
                 timestamps.encode(encoder, stages);
             } else {
-                for (_, commands) in stages {
-                    commands.encode(encoder);
+                for stage in stages {
+                    stage.commands.encode(encoder);
                 }
             }
         })?;
@@ -360,6 +376,7 @@ mod tests {
             stages: vec![
                 StageProfile {
                     name: "filter",
+                    location: None,
                     dispatches: vec![
                         dispatch("prefix scan of block totals", 0, 1),
                         dispatch("indices", 1, 3),
@@ -367,6 +384,7 @@ mod tests {
                 },
                 StageProfile {
                     name: "reduce",
+                    location: None,
                     dispatches: vec![dispatch("initial reduction", 4, 5)],
                 },
             ],
@@ -379,7 +397,7 @@ mod tests {
         );
         assert!(!summary.contains("indices"));
         insta::assert_snapshot!(format!("{profile:#}"), @"
-        stage                            dispatches      gpu time    % total
+        stage                            dispatches      gpu time    % total  location
         filter                                    2      3.000 ms      75.0%
           prefix scan of block totals                    1.000 ms      25.0%
           indices                                        2.000 ms      50.0%
@@ -398,6 +416,7 @@ mod tests {
                 wall_time: Duration::ZERO,
                 stages: vec![StageProfile {
                     name: "map",
+                    location: None,
                     dispatches: vec![DispatchProfile {
                         name: "map",
                         timestamps,
@@ -438,10 +457,69 @@ mod tests {
     }
 
     #[test]
+    fn detailed_locations_follow_shared_and_fused_stages() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
+        let mapped = input.iter().map(|x| x + 1);
+        let first_line = line!() + 1;
+        let first = mapped.exclusive_prefix_scan(SumU32);
+        let second_line = line!() + 1;
+        let second = first.exclusive_prefix_scan(SumU32);
+        let map_line = line!() + 1;
+        let values = second.map(|x| x + 1).map(|x| x * 2);
+        let gather_line = line!() + 1;
+        let gathered = input.iter().gather(&values, 0);
+        let graph = (gathered, values, first).compile()?;
+        let (_, report) = graph.profile()?;
+
+        let locations = report
+            .stages
+            .iter()
+            .map(|stage| {
+                let location = stage.location.unwrap();
+                assert_eq!(location.file(), file!());
+                location.line()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(locations, [first_line, second_line, map_line, gather_line]);
+        assert!(!report.to_string().contains(file!()));
+        let detailed = format!("{report:#}");
+        for stage in &report.stages {
+            assert!(detailed.contains(&stage.location.unwrap().to_string()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn filter_and_reduction_keep_their_call_sites() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let input = Buffer::from_slice(&gpu, &[1u32, 2, 3])?;
+        let filter_line = line!() + 1;
+        let filtered = input.iter().filter(|x| x.gt(1));
+        let reduce_line = line!() + 1;
+        let graph = filtered.reduce(SumU32).compile()?;
+        let (_, report) = graph.profile()?;
+
+        assert!(report.stages.iter().any(|stage| stage.name == "filter"));
+        assert!(report.stages.iter().any(|stage| stage.name == "reduce"));
+        for stage in &report.stages {
+            let expected = if stage.name == "reduce" {
+                reduce_line
+            } else {
+                filter_line
+            };
+            let location = stage.location.unwrap();
+            assert_eq!((location.file(), location.line()), (file!(), expected));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn profile_tracks_fusion_sharing_and_replay() -> Result<()> {
         let gpu = Gpu::new()?;
         let input = Buffer::from_slice(&gpu, &[1u32; 8193])?;
         let sums = input.iter().map(|x| x + 1).inclusive_prefix_scan(SumU32);
+        let unzip_line = line!() + 1;
         let (a, b) = sums.map(|x| (x * 2, x.gt(10))).unzip();
         let graph = (a, b).compile()?;
 
@@ -458,6 +536,7 @@ mod tests {
         assert!(report.stages[0].dispatches.len() > 1);
         assert_eq!(report.stages[0].dispatches[0].name, "local prefix scan");
         assert_eq!(report.stages[1].name, "unzip");
+        assert_eq!(report.stages[1].location.unwrap().line(), unzip_line);
         assert_eq!(report.stages[1].dispatches.len(), 1);
 
         assert!(report.to_string().contains("inclusive_prefix_scan"));

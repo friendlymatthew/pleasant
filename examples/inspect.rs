@@ -72,8 +72,8 @@ fn main() -> anyhow::Result<()> {
 //     }
 // }
 //
-// stage                            dispatches      gpu time    % total
-// map                                       1      0.131 ms     100.0%
+// stage                            dispatches      gpu time    % total  location
+// map                                       1      0.131 ms     100.0%  examples/inspect.rs:18:10
 //   map                                            0.131 ms     100.0%
 // total                                     1      0.131 ms     100.0%
 //

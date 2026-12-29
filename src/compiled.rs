@@ -38,6 +38,8 @@ impl Kernel {
         }
 
         let device = gpu.device();
+        #[cfg(target_os = "linux")]
+        let _compiling = crate::gpu::compiling();
 
         let module = capture_errors(device, || {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {

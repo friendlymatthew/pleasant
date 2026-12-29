@@ -104,18 +104,27 @@ jobs:
           for bench in benches/*; do
             base="base/${bench##*/}"
             export CRITERION_HOME="$work/${bench##*/}"
-            if [ -f "$base" ]; then
-              echo "PR base: $bench"
-              if launch "$base" --bench --save-baseline pr-base; then
-                # New cases still run. Criterion reports regressions without failing the check.
-                echo "PR candidate: $bench"
-                launch "$bench" --bench --baseline-lenient pr-base || status=1
-                continue
-              fi
-              status=1
+            if [ ! -f "$base" ]; then
+              echo "Running $bench without comparison"
+              launch "$bench" --bench || status=1
+              continue
             fi
-            echo "Running $bench without comparison"
-            launch "$bench" --bench || status=1
+
+            # Pair each case with its baseline while GPU conditions are similar.
+            # Use the PR's list so removed cases are skipped and new ones still run.
+            launch "$bench" --list > "$work/list"
+            sed -n 's/: benchmark$//p' "$work/list" > "$work/cases"
+            if [ ! -s "$work/cases" ]; then
+              echo "No Criterion cases found in $bench" >&2
+              status=1
+              continue
+            fi
+            while IFS= read -r name; do
+              echo "PR base: $bench"
+              launch "$base" --bench --save-baseline pr-base --exact -- "$name" || status=1
+              echo "PR candidate: $bench"
+              launch "$bench" --bench --baseline-lenient pr-base --exact -- "$name" || status=1
+            done < "$work/cases"
           done
           if [ -f run-id ]; then cat run-id; fi
           exit "$status"

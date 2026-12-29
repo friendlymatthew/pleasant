@@ -114,7 +114,7 @@ mod tests {
     use crate::{Buffer, Expr, Gpu, GpuStruct, Monoid};
     use anyhow::Result;
 
-    #[derive(Clone, Copy, Debug, PartialEq, GpuStruct)]
+    #[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
     #[repr(C)]
     pub struct Point {
         pub x: f32,

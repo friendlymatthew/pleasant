@@ -9,7 +9,7 @@ use crate::{
 };
 use anyhow::Result;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReduceConfig {
     pub workgroup_size: u32,
     pub items_per_thread: u32,

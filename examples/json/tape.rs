@@ -1,7 +1,7 @@
 use pleasant::GpuStruct;
 
 // byte offsets are inclusive, a missing end or parent uses u32::MAX
-#[derive(Clone, Copy, Debug, PartialEq, Eq, GpuStruct)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, GpuStruct)]
 #[repr(C)]
 pub(super) struct TapeEntry {
     pub start: u32,

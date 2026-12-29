@@ -83,7 +83,7 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         impl ::pleasant::__private::Struct for #name {}
 
         #[doc(hidden)]
-        #[derive(Clone, Copy, Debug)]
+        #[derive(Debug, Clone, Copy)]
         #vis struct #view<'a> {
             #(#visibility #names: ::pleasant::Expr<'a, #types>),*
         }

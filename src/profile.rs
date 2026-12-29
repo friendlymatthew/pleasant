@@ -7,12 +7,16 @@ use crate::{
 use anyhow::{Context, Result};
 use std::{
     fmt,
+    ops::Range,
     time::{Duration, Instant},
 };
 use wgpu::BufferUsages;
 
 /// Performance measurements for a single graph execution.
-#[derive(Clone, Debug)]
+///
+/// Display with `{profile}` for a stage summary or `{profile:#}` to include
+/// individual dispatches. Each percentage is a share of [`Profile::gpu_time`].
+#[derive(Debug, Clone)]
 pub struct Profile {
     /// Encoding, submission and waiting for completion.
     /// Excludes setup, pending uploads, timestamp resolution and output readback.
@@ -24,7 +28,7 @@ pub struct Profile {
 /// Performance measurements for a single stage of a compute graph.
 ///
 /// A stage includes the compiled operation and any expressions fused into it.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct StageProfile {
     /// The name of the compiled operation.
     pub name: &'static str,
@@ -35,18 +39,27 @@ pub struct StageProfile {
 /// Performance measurements for a single compute dispatch.
 ///
 /// GPU timestamps are sampled at the compute pass boundaries.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct DispatchProfile {
     /// The name of the compute dispatch.
     pub name: &'static str,
+    /// Start and end relative to the earliest valid GPU pass in this profile.
     /// Unavailable for missing, unsupported or reversed timestamps.
-    pub gpu_time: Option<Duration>,
+    pub timestamps: Option<Range<Duration>>,
+}
+
+impl DispatchProfile {
+    /// Time spent executing this compute pass.
+    pub fn gpu_time(&self) -> Option<Duration> {
+        let range = self.timestamps.as_ref()?;
+        range.end.checked_sub(range.start)
+    }
 }
 
 fn total<'a>(mut dispatches: impl Iterator<Item = &'a DispatchProfile>) -> Option<Duration> {
-    let first = dispatches.next()?.gpu_time?;
+    let first = dispatches.next()?.gpu_time()?;
 
-    dispatches.try_fold(first, |sum, d| sum.checked_add(d.gpu_time?))
+    dispatches.try_fold(first, |sum, d| sum.checked_add(d.gpu_time()?))
 }
 
 impl Profile {
@@ -72,31 +85,60 @@ impl StageProfile {
 
 impl fmt::Display for Profile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let total = self.gpu_time();
         let time = |value: Option<Duration>| match value {
             Some(t) => format!("{:.3} ms", t.as_secs_f64() * 1000.0),
             None => "n/a".to_owned(),
         };
 
-        writeln!(f, "{:<24} {:>10} {:>14}", "stage", "dispatches", "gpu time")?;
+        let percent = |value: Option<Duration>| match (value, total) {
+            (Some(t), Some(total)) if !total.is_zero() => {
+                format!("{:.1}%", t.as_secs_f64() / total.as_secs_f64() * 100.0)
+            }
+            _ => "n/a".to_owned(),
+        };
+
+        writeln!(
+            f,
+            "{:<32} {:>10} {:>13} {:>10}",
+            "stage", "dispatches", "gpu time", "% total"
+        )?;
 
         for stage in &self.stages {
+            let gpu_time = stage.gpu_time();
             writeln!(
                 f,
-                "{:<24} {:>10} {:>14}",
+                "{:<32} {:>10} {:>13} {:>10}",
                 stage.name,
                 stage.dispatches.len(),
-                time(stage.gpu_time())
+                time(gpu_time),
+                percent(gpu_time)
             )?;
+
+            if f.alternate() {
+                for dispatch in &stage.dispatches {
+                    let gpu_time = dispatch.gpu_time();
+                    writeln!(
+                        f,
+                        "  {:<30} {:>10} {:>13} {:>10}",
+                        dispatch.name,
+                        "",
+                        time(gpu_time),
+                        percent(gpu_time)
+                    )?;
+                }
+            }
         }
 
         writeln!(
             f,
-            "{:<24} {:>10} {:>14}",
+            "{:<32} {:>10} {:>13} {:>10}",
             "total",
             self.dispatch_count(),
-            time(self.gpu_time())
+            time(total),
+            percent(total)
         )?;
-        write!(f, "wall time {}", time(Some(self.wall_time)))
+        write!(f, "\nwall time {}", time(Some(self.wall_time)))
     }
 }
 
@@ -212,26 +254,36 @@ impl Timestamps {
         let period = gpu.queue().get_timestamp_period();
         let dispatches = stages.iter_mut().flat_map(|stage| &mut stage.dispatches);
 
-        for (dispatch, pair) in dispatches.zip(bytes.as_chunks::<16>().0) {
-            let [start, end] = bytemuck::pod_read_unaligned::<[u64; 2]>(pair);
-
-            dispatch.gpu_time = elapsed(start, end, period);
+        let pairs = bytes
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|pair| bytemuck::pod_read_unaligned::<[u64; 2]>(pair));
+        for (dispatch, range) in dispatches.zip(relative_timestamps(pairs, period)) {
+            dispatch.timestamps = range;
         }
 
         Ok(())
     }
 }
 
-fn elapsed(start: u64, end: u64, period: f32) -> Option<Duration> {
-    // an unwritten pair must not appear as a measured zero-duration pass
-    if start == 0 && end == 0 {
-        return None;
-    }
+fn relative_timestamps(
+    pairs: impl Iterator<Item = [u64; 2]> + Clone,
+    period: f32,
+) -> impl Iterator<Item = Option<Range<Duration>>> {
+    // Ignore unwritten and reversed pairs when finding the earliest pass.
+    let valid = pairs.map(|[start, end]| (end != 0 && start <= end).then_some(start..end));
+    let origin = valid.clone().flatten().map(|range| range.start).min();
 
-    let ticks = end.checked_sub(start)?;
-    let nanos = ticks as f64 * f64::from(period);
-
-    Duration::try_from_secs_f64(nanos * 1e-9).ok()
+    valid.map(move |range| {
+        let range = range?;
+        let origin = origin?;
+        let relative = |tick: u64| {
+            let nanos = (tick - origin) as f64 * f64::from(period);
+            Duration::try_from_secs_f64(nanos * 1e-9).ok()
+        };
+        Some(relative(range.start)?..relative(range.end)?)
+    })
 }
 
 pub(crate) fn run(
@@ -248,7 +300,7 @@ pub(crate) fn run(
                 .iter()
                 .map(|item| DispatchProfile {
                     name: item.name(),
-                    gpu_time: None,
+                    timestamps: None,
                 })
                 .collect(),
             Commands::CopyIdentity { .. } => Vec::new(),
@@ -298,14 +350,91 @@ mod tests {
     };
 
     #[test]
-    fn timestamps_use_the_queue_period_and_preserve_small_deltas() {
-        assert_eq!(
-            elapsed(u64::MAX - 8, u64::MAX, 1.5),
-            Some(Duration::from_nanos(12))
+    fn detailed_report_shows_each_dispatch_share_of_total_gpu_time() {
+        let dispatch = |name, start, end| DispatchProfile {
+            name,
+            timestamps: Some(Duration::from_millis(start)..Duration::from_millis(end)),
+        };
+        let profile = Profile {
+            wall_time: Duration::from_millis(6),
+            stages: vec![
+                StageProfile {
+                    name: "filter",
+                    dispatches: vec![
+                        dispatch("prefix scan of block totals", 0, 1),
+                        dispatch("indices", 1, 3),
+                    ],
+                },
+                StageProfile {
+                    name: "reduce",
+                    dispatches: vec![dispatch("initial reduction", 4, 5)],
+                },
+            ],
+        };
+
+        let summary = profile.to_string();
+        assert!(
+            summary
+                .contains("filter                                    2      3.000 ms      75.0%")
         );
-        assert_eq!(elapsed(5, 5, 1.0), Some(Duration::ZERO));
-        assert_eq!(elapsed(6, 5, 1.0), None);
-        assert_eq!(elapsed(0, 0, 1.0), None);
+        assert!(!summary.contains("indices"));
+        insta::assert_snapshot!(format!("{profile:#}"), @"
+        stage                            dispatches      gpu time    % total
+        filter                                    2      3.000 ms      75.0%
+          prefix scan of block totals                    1.000 ms      25.0%
+          indices                                        2.000 ms      50.0%
+        reduce                                    1      1.000 ms      25.0%
+          initial reduction                              1.000 ms      25.0%
+        total                                     3      4.000 ms     100.0%
+
+        wall time 6.000 ms
+        ");
+    }
+
+    #[test]
+    fn percentages_require_a_nonzero_complete_total() {
+        for timestamps in [None, Some(Duration::ZERO..Duration::ZERO)] {
+            let profile = Profile {
+                wall_time: Duration::ZERO,
+                stages: vec![StageProfile {
+                    name: "map",
+                    dispatches: vec![DispatchProfile {
+                        name: "map",
+                        timestamps,
+                    }],
+                }],
+            };
+            let report = format!("{profile:#}");
+            assert_eq!(
+                report.lines().filter(|line| line.ends_with("n/a")).count(),
+                3
+            );
+        }
+    }
+
+    #[test]
+    fn timestamps_use_the_queue_period_and_preserve_small_deltas() {
+        let base = u64::MAX - 8;
+        let pairs = [[base + 2, base + 8], [base, base + 4], [base + 8, base + 8]];
+        let mut ranges = relative_timestamps(pairs.into_iter(), 1.5);
+        let ns = Duration::from_nanos;
+
+        // Overlapping passes can start out of submission order.
+        assert_eq!(ranges.next().unwrap(), Some(ns(3)..ns(12)));
+        assert_eq!(ranges.next().unwrap(), Some(ns(0)..ns(6)));
+        assert_eq!(ranges.next().unwrap(), Some(ns(12)..ns(12)));
+    }
+
+    #[test]
+    fn invalid_timestamps_preserve_dispatch_positions() {
+        let pairs = [[0, 0], [6, 5], [10, 15]];
+        let mut ranges = relative_timestamps(pairs.into_iter(), 1.0);
+        assert_eq!(ranges.next(), Some(None));
+        assert_eq!(ranges.next(), Some(None));
+        assert_eq!(
+            ranges.next().unwrap(),
+            Some(Duration::ZERO..Duration::from_nanos(5))
+        );
     }
 
     #[test]
@@ -338,6 +467,14 @@ mod tests {
             .features()
             .contains(wgpu::Features::TIMESTAMP_QUERY)
         {
+            let earliest = report
+                .stages
+                .iter()
+                .flat_map(|stage| &stage.dispatches)
+                .map(|dispatch| dispatch.timestamps.as_ref().unwrap().start)
+                .min();
+            assert_eq!(earliest, Some(Duration::ZERO));
+
             let total = report
                 .stages
                 .iter()
@@ -377,6 +514,13 @@ mod tests {
         assert_eq!(report.dispatch_count(), graph.dispatch_count());
         assert_eq!(report.gpu_time(), None);
         assert!(report.stages.iter().all(|stage| stage.gpu_time().is_none()));
+        assert!(
+            report
+                .stages
+                .iter()
+                .flat_map(|stage| &stage.dispatches)
+                .all(|dispatch| dispatch.timestamps.is_none())
+        );
         assert!(report.to_string().contains("wall time"));
         assert!(report.to_string().contains("n/a"));
 

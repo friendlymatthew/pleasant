@@ -928,7 +928,7 @@ mod tests {
 
     #[test]
     fn unzip_supports_structs_independent_graphs_and_destinations() -> Result<()> {
-        #[derive(Clone, Copy, Debug, PartialEq, crate::GpuStruct)]
+        #[derive(Debug, Clone, Copy, PartialEq, crate::GpuStruct)]
         #[repr(C)]
         struct Entry {
             index: u32,

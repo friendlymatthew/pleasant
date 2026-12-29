@@ -8,7 +8,7 @@ use crate::{
 };
 
 /// A read-only view of a buffer for indexed access within a shader.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct BufferExpr<'a, T: StorageType> {
     graph: &'a Graph,
     length: NodeId,
@@ -84,7 +84,7 @@ impl<'a, T: StorageType> BufferExpr<'a, T> {
 
 /// The symbolic result of a buffer lookup that may be out of bounds.
 #[must_use]
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct OptionExpr<'a, T: StorageType> {
     buffer: BufferExpr<'a, T>,
     index: NodeId,
@@ -483,7 +483,7 @@ mod tests {
         Ok(())
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, crate::GpuStruct)]
+    #[derive(Debug, Clone, Copy, PartialEq, crate::GpuStruct)]
     #[repr(C)]
     struct Entry {
         id: u32,

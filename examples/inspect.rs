@@ -25,7 +25,7 @@ fn main() -> anyhow::Result<()> {
 
     // run the graph once and report wall time and GPU timings when available
     let (output, profile) = graph.profile()?;
-    println!("{profile}");
+    println!("{profile:#}");
 
     let grayscale = output.to_vec()?;
     println!("First five grayscale values: {:?}", &grayscale[..5]);
@@ -72,8 +72,10 @@ fn main() -> anyhow::Result<()> {
 //     }
 // }
 //
-// stage                    dispatches       gpu time
-// map                               1       0.131 ms
-// total                             1       0.131 ms
+// stage                            dispatches      gpu time    % total
+// map                                       1      0.131 ms     100.0%
+//   map                                            0.131 ms     100.0%
+// total                                     1      0.131 ms     100.0%
+//
 // wall time 0.986 ms
 // First five grayscale values: [0, 76, 150, 29, 255]

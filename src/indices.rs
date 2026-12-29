@@ -392,7 +392,7 @@ mod tests {
         Ok(())
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, GpuStruct)]
+    #[derive(Debug, Clone, Copy, PartialEq, GpuStruct)]
     #[repr(C)]
     struct Entry {
         id: u32,

@@ -1,0 +1,32 @@
+name: NVIDIA benchmark comment
+
+on:
+  workflow_run:
+    workflows: ["NVIDIA GPU tests"]
+    types: [completed]
+
+permissions:
+  contents: read
+  checks: read
+  pull-requests: write
+
+jobs:
+  comment:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.display_title == 'NVIDIA GPU comparison'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency: spark-comment-${{ github.event.workflow_run.head_sha }}
+    steps:
+      # This job can write comments. Only load code from the default branch.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            await require('./.github/spark-comment.cjs')({github, context, core})

@@ -18,6 +18,11 @@ pollster = "0.3"
 wgpu = "31.0.1"
 
 [dev-dependencies]
+criterion = "0.8.2"
 serde_json = "1"
 insta = "1"
 naga = { version = "31", features = ["wgsl-in", "spv-out"] }
+
+[[bench]]
+name = "prefix_scan"
+harness = false

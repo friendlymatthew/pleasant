@@ -1,10 +1,18 @@
 name: NVIDIA GPU tests
+# The comment workflow uses this title to wait only for comparison jobs.
+run-name: >-
+  ${{ github.event_name == 'pull_request' &&
+      (github.event.action != 'labeled' || github.event.label.name == 'perf') &&
+      contains(github.event.pull_request.labels.*.name, 'perf') &&
+      'NVIDIA GPU comparison' || 'NVIDIA GPU tests' }}
 
-# Builds the test suite for arm64 Linux and leaves it as a bundle named spark-job. Once this repo is
+# Builds tests and benchmarks for arm64 Linux in a bundle named spark-job. Once this repo is
 # connected to the "Recurse LLM GPU Jobs" app (GPU Jobs on the Recurse LLM site), a Recurse Spark
 # picks the bundle up, runs it on its NVIDIA GB10 and posts the result on the commit as a check
 # named "Spark GPU: NVIDIA GPU tests". Until then this only builds and uploads.
 on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
   workflow_dispatch:
@@ -14,6 +22,9 @@ permissions:
 
 jobs:
   bundle:
+    if: github.event.action != 'labeled' || github.event.label.name == 'perf'
+    env:
+      COMPARE: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'perf') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
@@ -24,13 +35,76 @@ jobs:
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal
 
-      # The Spark runs the file named "run" with no arguments: here, the lib's test binary.
-      - name: Build the test binary as "run"
+      - name: Check out the PR base for benchmark comparisons
+        if: env.COMPARE == 'true'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: pr-base
+          persist-credentials: false
+
+      - name: Bundle library tests and all benchmark targets
+        shell: bash
         run: |
-          mkdir bundle
-          cargo +stable test --locked --lib --no-run --message-format=json \
-            | jq -r 'select(.executable != null) | .executable' \
-            | head -n 1 | xargs -I{} cp {} bundle/run
+          build_targets() {
+            cargo +stable bench --locked --no-run --message-format=json-render-diagnostics "$@" \
+              | jq -r 'select(.executable != null) | [.target.kind[0], .target.name, .executable] | @tsv'
+          }
+
+          mkdir -p bundle/benches
+          build_targets --lib --benches | while IFS=$'\t' read -r kind name binary; do
+            case "$kind" in
+              lib) cp "$binary" bundle/tests ;;
+              bench) cp "$binary" "bundle/benches/$name" ;;
+            esac
+          done
+          test -f bundle/tests
+          compgen -G 'bundle/benches/*' > /dev/null
+
+          if [[ "$COMPARE" == true ]]; then
+            echo "pleasant-spark $GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" > bundle/run-id
+            mkdir bundle/base
+            # A PR may introduce the repository's first benchmark.
+            targets=$(cargo +stable metadata --locked --no-deps --format-version 1 --manifest-path pr-base/Cargo.toml \
+              | jq -r '.packages[].targets[] | select(.kind[] == "bench") | .name')
+            if [[ -n "$targets" ]]; then
+              build_targets --manifest-path pr-base/Cargo.toml --benches | while IFS=$'\t' read -r kind name binary; do
+                if [[ "$kind" == bench && -f "bundle/benches/$name" ]]; then
+                  cp "$binary" "bundle/base/$name"
+                fi
+              done
+            fi
+          fi
+
+          # Spark invokes run with no arguments. Artifacts lose executable bits.
+          cat > bundle/run <<'EOF'
+          #!/bin/sh
+          set -eu
+          cd "$(dirname "$0")"
+          chmod +x tests benches/*
+          status=0
+          ./tests --quiet || status=1
+          for bench in benches/*; do
+            base="base/${bench##*/}"
+            export CRITERION_HOME="$PWD/results/${bench##*/}"
+            if [ -f "$base" ]; then
+              chmod +x "$base"
+              echo "PR base: $bench"
+              if "$base" --bench --save-baseline pr-base; then
+                # New cases still run. Criterion reports regressions without failing the check.
+                echo "PR candidate: $bench"
+                "$bench" --bench --baseline-lenient pr-base || status=1
+                continue
+              fi
+              status=1
+            fi
+            echo "Running $bench without comparison"
+            "$bench" --bench || status=1
+          done
+          if [ -f run-id ]; then cat run-id; fi
+          exit "$status"
+          EOF
+          chmod +x bundle/run
 
       - uses: actions/upload-artifact@v7
         with:

@@ -44,6 +44,14 @@ function table(log) {
 module.exports = async ({github, context, core}) => {
   const repo = context.repo
   const run = context.payload.workflow_run
+  // Only perf runs checked out a baseline. The label may have changed since then.
+  const {data: {jobs}} = await github.rest.actions.listJobsForWorkflowRunAttempt({
+    ...repo, run_id: run.id, attempt_number: run.run_attempt,
+  })
+  const compared = jobs.some(job => job.steps?.some(step =>
+    step.name === 'Check out the PR base for benchmark comparisons' && step.conclusion === 'success'))
+  if (!compared) return
+
   const sha = run.head_sha
   const id = 'pleasant-spark ' + run.id + '.' + run.run_attempt
   // Spark starts after artifact upload, independently of the Actions job.

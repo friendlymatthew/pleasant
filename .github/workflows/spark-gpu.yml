@@ -1,15 +1,11 @@
 name: NVIDIA GPU tests
-# The comment workflow uses this title to wait only for comparison jobs.
-run-name: >-
-  ${{ github.event_name == 'pull_request' &&
-      (github.event.action != 'labeled' || github.event.label.name == 'perf') &&
-      contains(github.event.pull_request.labels.*.name, 'perf') &&
-      'NVIDIA GPU comparison' || 'NVIDIA GPU tests' }}
+# Spark uses the run title for the required check, including on perf PRs.
+run-name: "nvidia spark: benchmark regression"
 
 # Builds tests and benchmarks for arm64 Linux in a bundle named spark-job. Once this repo is
 # connected to the "Recurse LLM GPU Jobs" app (GPU Jobs on the Recurse LLM site), a Recurse Spark
 # picks the bundle up, runs it on its NVIDIA GB10 and posts the result on the commit as a check
-# named "Spark GPU: NVIDIA GPU tests". Until then this only builds and uploads.
+# named "Spark GPU: nvidia spark: benchmark regression". Until then this only builds and uploads.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]

@@ -21,18 +21,30 @@ fn main(
     let i = (group.y * grid.x + group.x) * {workgroup_size}u + lane;
     let count = {count};
 
-    if count == 0u && i == 0u {{ total[0] = 0u; }}
-    if i >= count {{ return; }}
-
-    let word = flags[i / 32u];
-    let bit = i % 32u;
-    let rank = input1[i / 32u] + countOneBits(word << (31u - bit));
-
-    if (word & (1u << bit)) != 0u {{
-        positions[rank - 1u] = i;
+    if count == 0u {{
+        if i == 0u {{ total[0] = 0u; }}
+        return;
     }}
 
-    if i == count - 1u {{ total[0] = rank; }}
+    let last = (count - 1u) / 32u;
+    if i > last {{ return; }}
+
+    let base = i * 32u;
+    var word = flags[i];
+    var rank = input1[i];
+
+    // ignore stale bits beyond the logical end on replay
+    if i == last {{
+        word = extractBits(word, 0u, count - base);
+    }}
+
+    while word != 0u {{
+        positions[rank] = base + firstTrailingBit(word);
+        rank++;
+        word &= word - 1u;
+    }}
+
+    if i == last {{ total[0] = rank; }}
 }}
 "#
     );
@@ -41,7 +53,7 @@ fn main(
         source,
         layout,
         workgroup_size,
-        items_per_thread: 1,
+        items_per_thread: 32,
         blocks_per_workgroup: 1,
     }
 }

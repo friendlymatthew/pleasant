@@ -1,0 +1,39 @@
+name: NVIDIA GPU tests
+
+# Builds the test suite for arm64 Linux and leaves it as a bundle named spark-job. Once this repo is
+# connected to the "Recurse LLM GPU Jobs" app (GPU Jobs on the Recurse LLM site), a Recurse Spark
+# picks the bundle up, runs it on its NVIDIA GB10 and posts the result on the commit as a check
+# named "Spark GPU: NVIDIA GPU tests". Until then this only builds and uploads.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+
+      # The Spark runs the file named "run" with no arguments: here, the lib's test binary.
+      - name: Build the test binary as "run"
+        run: |
+          mkdir bundle
+          cargo +stable test --locked --lib --no-run --message-format=json \
+            | jq -r 'select(.executable != null) | .executable' \
+            | head -n 1 | xargs -I{} cp {} bundle/run
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spark-job
+          path: bundle/
+          retention-days: 3

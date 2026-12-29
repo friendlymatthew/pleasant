@@ -269,6 +269,11 @@ impl<'a, T: Integer> Expr<'a, T> {
         self.unary(UnOp::Popcnt)
     }
 
+    /// Returns the number of zero bits in `self`.
+    pub fn count_zeros(self) -> Self {
+        (!self).count_ones()
+    }
+
     /// Returns the number of leading zero bits in `self`.
     pub fn leading_zeros(self) -> Self {
         self.unary(UnOp::Clz)

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use std::sync::{Mutex, OnceLock};
 
 /// A handle to a wgpu device and its submission queue.
 #[derive(Debug, Clone)]
@@ -10,7 +11,26 @@ pub struct Gpu {
 impl Gpu {
     /// Selects a native adapter and opens a device with default limits.
     pub fn new() -> Result<Self> {
-        let instance = wgpu::Instance::default();
+        // Workarounds for NVIDIA's Linux driver (580.178.04 on a GB10), where tests running on more
+        // than one thread crashed or hung:
+        // - One instance for the whole process, never dropped. Dropping the last Vulkan instance
+        //   and creating a new one while another thread does the same jumps to a null pointer
+        //   inside the driver's `vk_icdNegotiateLoaderICDInterfaceVersion`.
+        // - No OpenGL backend. `eglDestroyContext` on one thread while another is in
+        //   `vkDestroyDevice` deadlocks inside the driver.
+        // - One device created at a time. Two threads creating a device at the same moment crashed
+        //   in `vkCreateComputePipelines`.
+        static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
+        static CREATING: Mutex<()> = Mutex::new(());
+
+        let instance = INSTANCE.get_or_init(|| {
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            descriptor.backends = wgpu::Backends::PRIMARY;
+            wgpu::Instance::new(descriptor)
+        });
+        let _creating = CREATING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .context("could not select adapter")?;

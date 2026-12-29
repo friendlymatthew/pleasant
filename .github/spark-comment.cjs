@@ -50,7 +50,7 @@ module.exports = async ({github, context, core}) => {
   let check
   for (let i = 0; i < 60; i++) {
     const {data} = await github.rest.checks.listForRef({
-      ...repo, ref: sha, check_name: 'Spark GPU: NVIDIA GPU tests', filter: 'all', per_page: 100,
+      ...repo, ref: sha, check_name: `Spark GPU: ${run.display_title}`, filter: 'all', per_page: 100,
     })
     check = data.check_runs.find(c => c.app?.slug === 'recurse-llm-gpu-jobs' &&
       c.status === 'completed' && c.output.text?.split(/\r?\n/).includes(id))

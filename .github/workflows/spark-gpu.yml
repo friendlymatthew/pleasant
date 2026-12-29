@@ -76,35 +76,67 @@ jobs:
             fi
           fi
 
-          # Spark invokes run with no arguments. Artifacts lose executable bits.
+          # Spark runs code from the read-only /job mount. Its small /tmp is
+          # for data only, so keep the binaries in the bundle.
           cat > bundle/run <<'EOF'
           #!/bin/sh
           set -eu
           cd "$(dirname "$0")"
-          chmod +x tests benches/*
+          work=$(mktemp -d /tmp/pleasant-spark.XXXXXXXX)
+          trap 'rm -rf "$work"' EXIT
+
+          # Some ZIP extractors restore the executable bit only on run.
+          # For those bundles use Ubuntu's ARM64 ELF interpreter directly.
+          launch() {
+            if [ -x "$1" ]; then
+              "$@"
+            else
+              /lib/ld-linux-aarch64.so.1 "$@"
+            fi
+          }
+
+          # Check startup in CI without initializing a GPU.
+          if [ "${SPARK_CHECK_STARTUP:-0}" = 1 ]; then
+            for binary in ./tests benches/* base/*; do
+              if [ -f "$binary" ]; then launch "$binary" --help >/dev/null; fi
+            done
+            exit 0
+          fi
+
           status=0
-          ./tests --quiet || status=1
+          launch ./tests --quiet || status=1
           for bench in benches/*; do
             base="base/${bench##*/}"
-            export CRITERION_HOME="$PWD/results/${bench##*/}"
+            export CRITERION_HOME="$work/${bench##*/}"
             if [ -f "$base" ]; then
-              chmod +x "$base"
               echo "PR base: $bench"
-              if "$base" --bench --save-baseline pr-base; then
+              if launch "$base" --bench --save-baseline pr-base; then
                 # New cases still run. Criterion reports regressions without failing the check.
                 echo "PR candidate: $bench"
-                "$bench" --bench --baseline-lenient pr-base || status=1
+                launch "$bench" --bench --baseline-lenient pr-base || status=1
                 continue
               fi
               status=1
             fi
             echo "Running $bench without comparison"
-            "$bench" --bench || status=1
+            launch "$bench" --bench || status=1
           done
           if [ -f run-id ]; then cat run-id; fi
           exit "$status"
           EOF
-          chmod +x bundle/run
+          chmod -R a+rX bundle
+          chmod a+x bundle/run
+
+      - name: Verify executable startup with Spark's mount restrictions
+        run: |
+          cp -R bundle check-bundle
+          for mode in 755 644; do
+            find check-bundle -type f ! -name run -exec chmod "$mode" {} +
+            docker run --rm --network none --read-only --cap-drop ALL --user 65534:65534 \
+              --security-opt no-new-privileges --tmpfs /tmp:noexec,size=64m \
+              -e HOME=/tmp -e SPARK_CHECK_STARTUP=1 -v "$PWD/check-bundle:/job:ro" \
+              -w /tmp ubuntu:24.04 /job/run
+          done
 
       - uses: actions/upload-artifact@v7
         with:

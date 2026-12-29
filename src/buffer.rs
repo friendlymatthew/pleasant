@@ -65,6 +65,25 @@ impl Length for Dynamic {
     const DYNAMIC: bool = true;
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct Allocation {
+    pub(crate) gpu: Gpu,
+    pub(crate) raw: wgpu::Buffer,
+    pub(crate) capacity: usize,
+    pub(crate) count: Option<Arc<Buffer<u32>>>,
+    pub(crate) ty: Type,
+}
+
+impl Allocation {
+    pub(crate) fn typed<T: StorageType>(&self) -> Result<Buffer<T>> {
+        ensure!(self.ty == T::TYPE, "unexpected buffer element type");
+        Ok(Buffer {
+            allocation: self.clone(),
+            marker: PhantomData,
+        })
+    }
+}
+
 /// A typed allocation in GPU memory.
 ///
 /// Cloned handles and compiled graphs share the same allocation.
@@ -88,25 +107,6 @@ impl Length for Dynamic {
 pub struct Buffer<T: StorageType, L: Length = Fixed> {
     pub(crate) allocation: Allocation,
     marker: PhantomData<(T, L)>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct Allocation {
-    pub(crate) gpu: Gpu,
-    pub(crate) raw: wgpu::Buffer,
-    pub(crate) capacity: usize,
-    pub(crate) count: Option<Arc<Buffer<u32>>>,
-    pub(crate) ty: Type,
-}
-
-impl Allocation {
-    pub(crate) fn typed<T: StorageType>(&self) -> Result<Buffer<T>> {
-        ensure!(self.ty == T::TYPE, "unexpected buffer element type");
-        Ok(Buffer {
-            allocation: self.clone(),
-            marker: PhantomData,
-        })
-    }
 }
 
 impl<T: StorageType> Buffer<T> {
@@ -181,6 +181,13 @@ impl<T: StorageType> Buffer<T> {
     /// Returns `true` if the buffer contains no elements.
     pub fn is_empty(&self) -> bool {
         self.allocation.capacity == 0
+    }
+
+    /// Sets all elements to 0.
+    pub fn clear(&self) -> Result<()> {
+        self.allocation.gpu.submit(|e| {
+            e.clear_buffer(self.raw(), 0, None);
+        })
     }
 
     /// Queue a full replacement of the contents without changing the allocation.
@@ -559,6 +566,52 @@ mod tests {
             }
         }
 
+        Ok(())
+    }
+
+    #[test]
+    fn clear_preserves_the_allocation() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let buffer = Buffer::from_slice(&gpu, &[1u32, 2, 3, 4])?;
+        let shared = buffer.clone();
+
+        buffer.clear()?;
+        assert_eq!(shared.to_vec()?, [0, 0, 0, 0]);
+
+        buffer.copy_from_slice(&[5, 6, 7, 8])?;
+        assert_eq!(shared.to_vec()?, [5, 6, 7, 8]);
+
+        buffer.clear()?;
+        assert_eq!(shared.to_vec()?, [0, 0, 0, 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn clear_handles_packed_buffers() -> Result<()> {
+        let gpu = Gpu::new()?;
+
+        let bytes = Buffer::from_slice(&gpu, &[255u8; 7])?;
+        bytes.clear()?;
+        assert_eq!(bytes.to_vec()?, [0; 7]);
+
+        let halves = Buffer::from_slice(&gpu, &[65535u16; 3])?;
+        halves.clear()?;
+        assert_eq!(halves.to_vec()?, [0; 3]);
+
+        let flags = Buffer::from_slice(&gpu, &[true; 33])?;
+        flags.clear()?;
+        assert_eq!(flags.to_vec()?, [false; 33]);
+        assert_eq!(words(&gpu, &flags)?, [0, 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn clear_handles_empty_buffers() -> Result<()> {
+        let gpu = Gpu::new()?;
+        let buffer = Buffer::<u32>::zeros(&gpu, 0)?;
+
+        buffer.clear()?;
+        assert!(buffer.to_vec()?.is_empty());
         Ok(())
     }
 }

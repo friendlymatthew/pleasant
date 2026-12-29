@@ -38,6 +38,7 @@ impl Kernel {
         }
 
         let device = gpu.device();
+        let _compiling = crate::gpu::compiling();
 
         let module = capture_errors(device, || {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {

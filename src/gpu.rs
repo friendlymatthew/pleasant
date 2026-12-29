@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// A handle to a wgpu device and its submission queue.
 #[derive(Debug, Clone)]
@@ -18,19 +18,15 @@ impl Gpu {
         //   inside the driver's `vk_icdNegotiateLoaderICDInterfaceVersion`.
         // - No OpenGL backend. `eglDestroyContext` on one thread while another is in
         //   `vkDestroyDevice` deadlocks inside the driver.
-        // - One device created at a time. Two threads creating a device at the same moment crashed
-        //   in `vkCreateComputePipelines`.
+        // - One pipeline compiled at a time (see `compiling`). Creating a device compiles one too.
         static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
-        static CREATING: Mutex<()> = Mutex::new(());
 
         let instance = INSTANCE.get_or_init(|| {
             let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
             descriptor.backends = wgpu::Backends::PRIMARY;
             wgpu::Instance::new(descriptor)
         });
-        let _creating = CREATING
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _compiling = compiling();
 
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .context("could not select adapter")?;
@@ -93,6 +89,18 @@ impl Gpu {
 
         Ok(())
     }
+}
+
+/// Held while the driver compiles a pipeline, so that only one thread in the process does.
+///
+/// Two threads inside `vkCreateComputePipelines` at the same moment, each on its own device,
+/// crashed in NVIDIA's Linux driver (580.178.04 on a GB10).
+pub(crate) fn compiling() -> MutexGuard<'static, ()> {
+    static COMPILING: Mutex<()> = Mutex::new(());
+
+    COMPILING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 pub(crate) fn capture_errors<T>(

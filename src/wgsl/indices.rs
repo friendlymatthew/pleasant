@@ -8,7 +8,7 @@ pub(crate) fn emit_indices(flags: InputBinding) -> Kernel {
     let count = storage::count(&layout, "flags");
     let workgroup_size = 256;
 
-    // the last live bit computes the exact count, ignoring stale bits beyond the prefix
+    let items_per_thread = 4;
     let source = format!(
         r#"{bindings}
 
@@ -21,18 +21,28 @@ fn main(
     let i = (group.y * grid.x + group.x) * {workgroup_size}u + lane;
     let count = {count};
 
-    if count == 0u && i == 0u {{ total[0] = 0u; }}
-    if i >= count {{ return; }}
-
-    let word = flags[i / 32u];
-    let bit = i % 32u;
-    let rank = input1[i / 32u] + countOneBits(word << (31u - bit));
-
-    if (word & (1u << bit)) != 0u {{
-        positions[rank - 1u] = i;
+    if count == 0u {{
+        if i == 0u {{ total[0] = 0u; }}
+        return;
     }}
 
-    if i == count - 1u {{ total[0] = rank; }}
+    let last = (count - 1u) / {items_per_thread}u;
+    if i > last {{ return; }}
+
+    let base = i * {items_per_thread}u;
+    let word = flags[base / 32u];
+    let offset = base % 32u;
+    // add the number of set bits before this thread's flags to the word's rank
+    var rank = input1[base / 32u] + countOneBits(extractBits(word, 0u, offset));
+    var bits = extractBits(word, offset, min({items_per_thread}u, count - base));
+
+    while bits != 0u {{
+        positions[rank] = base + firstTrailingBit(bits);
+        rank++;
+        bits &= bits - 1u;
+    }}
+
+    if i == last {{ total[0] = rank; }}
 }}
 "#
     );
@@ -41,7 +51,7 @@ fn main(
         source,
         layout,
         workgroup_size,
-        items_per_thread: 1,
+        items_per_thread,
         blocks_per_workgroup: 1,
     }
 }

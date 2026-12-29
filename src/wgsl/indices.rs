@@ -8,7 +8,7 @@ pub(crate) fn emit_indices(flags: InputBinding) -> Kernel {
     let count = storage::count(&layout, "flags");
     let workgroup_size = 256;
 
-    // the last live bit computes the exact count, ignoring stale bits beyond the prefix
+    let items_per_thread = 8;
     let source = format!(
         r#"{bindings}
 
@@ -26,22 +26,20 @@ fn main(
         return;
     }}
 
-    let last = (count - 1u) / 32u;
+    let last = (count - 1u) / {items_per_thread}u;
     if i > last {{ return; }}
 
-    let base = i * 32u;
-    var word = flags[i];
-    var rank = input1[i];
+    let base = i * {items_per_thread}u;
+    let word = flags[base / 32u];
+    let offset = base % 32u;
+    // add the number of set bits before this thread's flags to the word's rank
+    var rank = input1[base / 32u] + countOneBits(extractBits(word, 0u, offset));
+    var bits = extractBits(word, offset, min({items_per_thread}u, count - base));
 
-    // ignore stale bits beyond the logical end on replay
-    if i == last {{
-        word = extractBits(word, 0u, count - base);
-    }}
-
-    while word != 0u {{
-        positions[rank] = base + firstTrailingBit(word);
+    while bits != 0u {{
+        positions[rank] = base + firstTrailingBit(bits);
         rank++;
-        word &= word - 1u;
+        bits &= bits - 1u;
     }}
 
     if i == last {{ total[0] = rank; }}
@@ -53,7 +51,7 @@ fn main(
         source,
         layout,
         workgroup_size,
-        items_per_thread: 32,
+        items_per_thread,
         blocks_per_workgroup: 1,
     }
 }

@@ -7,7 +7,7 @@ use std::{env, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use pleasant::{
-    Buffer, Gpu,
+    Buffer, Compile, Gpu,
     monoid::{MaxU32, MinI32, MinU32, SumI32},
 };
 

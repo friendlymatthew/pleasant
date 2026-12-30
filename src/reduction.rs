@@ -40,14 +40,28 @@ impl Default for ReduceConfig {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ReduceStrategy {
+    pub striped_reads: bool,
+    pub sequential_tree: bool,
+}
+
 pub(crate) struct Reduction<O: StorageType> {
+    pub(crate) strategy: ReduceStrategy,
     expression: Expression<O>,
     monoid: SymbolicMonoid<O>,
 }
 
 impl<O: StorageType> Expression<O> {
-    pub fn reduce(&self, monoid: impl Monoid<Element = O>) -> Reduction<O> {
+    pub fn reduce<M: Monoid<Element = O>>(&self, monoid: M) -> Reduction<O> {
+        // Packed outputs partition a workgroup into independent summaries.
+        let reorder = M::COMMUTATIVE && O::TYPE.packed_bits().is_none();
         Reduction {
+            strategy: ReduceStrategy {
+                // Contiguous per-thread loads won the M5 Pro reduction benchmark.
+                striped_reads: false,
+                sequential_tree: reorder,
+            },
             expression: self.clone(),
             monoid: SymbolicMonoid::new(monoid),
         }
@@ -74,11 +88,12 @@ impl<O: StorageType> Reduction<O> {
             &self.monoid,
             Some(self.expression.transform(inputs)),
             config,
+            self.strategy,
         )
     }
 
     pub(crate) fn partial_kernel(&self, config: ReduceConfig) -> Kernel {
-        wgsl::emit_reduce(&self.monoid, None, config)
+        wgsl::emit_reduce(&self.monoid, None, config, self.strategy)
     }
 
     pub(crate) fn prepare_with_configs(

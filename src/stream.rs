@@ -855,6 +855,23 @@ impl<'a, O: StorageType, L: Length> Stream<'a, O, L> {
     }
 }
 
+/// Override the reduction strategy for Criterion comparisons.
+#[doc(hidden)]
+pub fn benchmark_reduction<'a, T: StorageType, M: Monoid<Element = T>>(
+    stream: &Stream<'a, T>,
+    monoid: M,
+    striped_reads: bool,
+    sequential_tree: bool,
+) -> Stream<'a, T> {
+    assert!(M::COMMUTATIVE && T::TYPE.packed_bits().is_none());
+    let mut reduction = stream.expression.reduce(monoid);
+    reduction.strategy = crate::reduction::ReduceStrategy {
+        striped_reads,
+        sequential_tree,
+    };
+    stream.defer(reduction)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::monoid;

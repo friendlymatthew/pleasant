@@ -143,7 +143,7 @@ impl<'a, T: GpuType> Expr<'a, T> {
 
     #[doc(hidden)]
     pub fn __field(graph: &'a Graph, base: NodeId, index: usize) -> Self {
-        Self::from_id(graph, graph.field(base, index))
+        Self::from_id(graph, graph.get_struct_field(base, index))
     }
 
     #[doc(hidden)]

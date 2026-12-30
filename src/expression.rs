@@ -34,6 +34,7 @@ impl<T: StorageType> Expression<T> {
     pub(crate) fn new() -> Self {
         let graph = Rc::new(Graph::new());
         let roots = graph.input::<T>(0).id();
+
         Self { graph, roots }
     }
 
@@ -122,7 +123,7 @@ impl<O: Shape> Expression<O> {
         let input = O::view(&self.graph, &self.roots);
         let roots = f(input).into_ids(&self.graph);
         Expression {
-            graph: self.graph.clone(),
+            graph: Rc::clone(&self.graph),
             roots,
         }
     }
@@ -153,7 +154,9 @@ where
         other: &Expression<P>,
         slots: &[usize],
     ) -> Expression<(O, P)> {
+        // we are doing a deep copy of the graph here, which is a bit unforch
         let graph = Rc::new(self.graph.as_ref().clone());
+
         let roots = graph.import(&other.graph, &other.roots, slots);
         Expression {
             graph,
@@ -367,6 +370,20 @@ mod tests {
             }
         }
         ");
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot combine expressions from different graphs")]
+    fn zip_rejects_captured_operand_from_sibling_branch() {
+        let base = Expression::<u32>::new();
+        // Slot 1 refers to a different input in each branch.
+        let ab = base.zip::<u32>(1);
+        let ac = base.zip::<u32>(1);
+
+        ab.map(|(_, y)| {
+            let _ = ac.map(|(_, z)| y + z);
+            y
+        });
     }
 
     #[test]

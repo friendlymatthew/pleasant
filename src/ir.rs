@@ -212,13 +212,13 @@ impl Graph {
     }
 
     // projecting a constructor bypasses it, so unused fields disappear during reachability
-    pub(crate) fn field(&self, base: NodeId, index: usize) -> NodeId {
+    pub(crate) fn get_struct_field(&self, base: NodeId, index: usize) -> NodeId {
         let (ty, node) = {
             let nodes = self.nodes.borrow();
             let value = &nodes[base.index()];
 
             let Type::Struct(types) = value.ty else {
-                unreachable!()
+                unreachable!("get_struct_field is indexing a non struct type")
             };
 
             let node = match &value.node {
@@ -243,8 +243,8 @@ impl Graph {
                     .map(|(i, &ty)| {
                         let node = Node::Select {
                             cond,
-                            accept: self.field(accept, i),
-                            reject: self.field(reject, i),
+                            accept: self.get_struct_field(accept, i),
+                            reject: self.get_struct_field(reject, i),
                         };
 
                         self.push_node(TypedNode { ty, node })
@@ -278,7 +278,13 @@ impl Graph {
         };
 
         (0..fields.len())
-            .map(|i| binary(op, self.field(lhs, i), self.field(rhs, i)))
+            .map(|i| {
+                binary(
+                    op,
+                    self.get_struct_field(lhs, i),
+                    self.get_struct_field(rhs, i),
+                )
+            })
             .reduce(|a, b| binary(join, a, b))
             .expect("nonempty struct")
     }
@@ -316,6 +322,7 @@ impl Graph {
     ) -> R {
         let live = other.reachable_roots(roots);
         let mut ids = vec![None; live.len()];
+
         for (id, mut item) in other.iter() {
             if !live[id.index()] {
                 continue;
@@ -330,6 +337,7 @@ impl Graph {
         roots.remap(&mut |root| ids[root.index()].expect("root was imported"))
     }
 
+    #[cfg(test)]
     /// Marks the root and all its dependencies in a graph-sized mask.
     /// The root must belong to this graph.
     pub fn reachable(&self, root: NodeId) -> Vec<bool> {

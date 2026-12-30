@@ -101,6 +101,7 @@ impl<'a> Input<'a> {
         }
     }
 
+    /// deduplicates shader inputs and returns their slot index
     pub(crate) fn intern(self, inputs: &mut Vec<Self>) -> usize {
         if let Some(slot) = inputs
             .iter()
@@ -108,6 +109,7 @@ impl<'a> Input<'a> {
         {
             return slot;
         }
+
         inputs.push(self);
         inputs.len() - 1
     }

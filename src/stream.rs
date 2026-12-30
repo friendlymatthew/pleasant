@@ -127,12 +127,14 @@ impl<'a, O: Shape, L: Length> Stream<'a, O, L> {
         O::Ids: Clone,
     {
         let mut inputs = self.inputs.to_vec();
+
         let slots = right
             .inputs
             .iter()
             .cloned()
             .map(|input| input.intern(&mut inputs))
             .collect::<Vec<_>>();
+
         Stream::new(
             self.gpu,
             inputs.into(),

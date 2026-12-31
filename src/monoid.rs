@@ -41,6 +41,7 @@ use crate::{
     Expr, StorageType,
     expr::IntoExpr,
     ir::{Graph, NodeId},
+    types::{GpuType, Type},
     wgsl,
 };
 
@@ -60,6 +61,15 @@ use crate::{
 /// | `exclusive_prefix_scan(SumU32)` | `[0, 3, 4]` | Start offsets |
 /// | `inclusive_prefix_scan(SumU32)` | `[3, 4, 8]` | End offsets |
 pub trait Monoid {
+    /// Whether a reduction may reorder inputs without changing the result.
+    ///
+    /// Set this to `true` only if `combine(a, b) == combine(b, a)` for every
+    /// pair of inputs.
+    ///
+    /// For example, integer addition is commutative because `a + b == b + a`.
+    /// Leave the default for order-sensitive operations such as function composition.
+    const COMMUTATIVE: bool = false;
+
     /// The value type shared by the input and the result.
     type Element: StorageType;
 
@@ -108,6 +118,13 @@ macro_rules! impl_monoids {
             pub struct $name;
 
             impl Monoid for $name {
+                // Keep floating-point reductions ordered because reordering can
+                // affect rounding, NaNs, or the sign of zero.
+                const COMMUTATIVE: bool = !matches!(
+                    <$ty as GpuType>::TYPE,
+                    Type::F32
+                );
+
                 type Element = $ty;
 
                 fn identity(&self) -> $ty {
@@ -180,14 +197,18 @@ mod tests {
     use super::*;
     use crate::ir::{BinOp, Node};
 
-    fn check<T: StorageType + std::fmt::Debug + PartialEq>(
-        monoid: impl Monoid<Element = T>,
+    fn check<T: StorageType + std::fmt::Debug + PartialEq, M: Monoid<Element = T>>(
+        monoid: M,
         identity: T,
         op: BinOp,
     ) {
         let symbolic = SymbolicMonoid::new(monoid);
         let node = symbolic.graph.get_node(symbolic.root);
 
+        assert_eq!(
+            M::COMMUTATIVE,
+            matches!(T::TYPE, Type::U8 | Type::U16 | Type::U32 | Type::I32)
+        );
         assert_eq!(symbolic.identity, identity);
         assert_eq!(node.ty, T::TYPE);
 

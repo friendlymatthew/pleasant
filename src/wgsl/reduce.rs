@@ -2,14 +2,19 @@ use std::fmt::Write;
 
 use super::{Transform, emit_literal, emit_type, storage};
 use crate::{
-    StorageType, compiled::Kernel, input::InputBinding, layout::KernelLayout,
-    monoid::SymbolicMonoid, reduction::ReduceConfig,
+    StorageType,
+    compiled::Kernel,
+    input::InputBinding,
+    layout::KernelLayout,
+    monoid::SymbolicMonoid,
+    reduction::{ReduceConfig, ReduceStrategy},
 };
 
 pub(crate) fn emit_reduce<O: StorageType>(
     monoid: &SymbolicMonoid<O>,
     transform: Option<Transform>,
     config: ReduceConfig,
+    strategy: ReduceStrategy,
 ) -> Kernel {
     let workgroup_size = config.workgroup_size;
 
@@ -41,6 +46,13 @@ pub(crate) fn emit_reduce<O: StorageType>(
     let identity = emit_literal(monoid.identity.into());
     let combine = monoid.combine_wgsl();
 
+    // Striped loads keep adjacent lanes on adjacent elements at each iteration.
+    let (first, step) = if strategy.striped_reads {
+        ("lane".to_owned(), format!("offset * {workgroup_size}u"))
+    } else {
+        (format!("lane * {items_per_thread}u"), "offset".to_owned())
+    };
+
     let mut source = format!(
         r#"{bindings}
 
@@ -58,12 +70,12 @@ fn main(
     @builtin(local_invocation_index) lane: u32,
 ) {{
     let block = group.y * grid.x + group.x;
-    let start = block * {elements_per_workgroup}u + lane * {items_per_thread}u;
+    let start = block * {elements_per_workgroup}u + {first};
     let count = {count};
     var acc = identity();
 
     for (var offset = 0u; offset < {items_per_thread}u; offset++) {{
-        let i = start + offset;
+        let i = start + {step};
         if i < {active} {{
             acc = combine(acc, {value});
         }}
@@ -78,6 +90,7 @@ fn main(
         workgroup_size,
         O::TYPE,
         config.elements_per_block(),
+        strategy.sequential_tree,
     );
 
     Kernel {
@@ -89,12 +102,12 @@ fn main(
     }
 }
 
-// at stride s, only multiples of 2*s write
 fn emit_tree(
     source: &mut String,
     workgroup_size: u32,
     ty: crate::types::Type,
     elements_per_block: u32,
+    sequential: bool,
 ) {
     let mut stride = 1;
 
@@ -105,14 +118,21 @@ fn emit_tree(
         segment / 2
     };
     while stride < end {
-        let mask = 2 * stride - 1;
-        let merge = storage::scratch_combine(ty, "lane", &format!("lane + {stride}u"));
+        // Halving the distance keeps active lanes contiguous but reorders inputs.
+        let (distance, active) = if sequential {
+            let half = end / stride;
+            (half, format!("lane < {half}u"))
+        } else {
+            let mask = 2 * stride - 1;
+            (stride, format!("(lane & {mask}u) == 0u"))
+        };
+        let merge = storage::scratch_combine(ty, "lane", &format!("lane + {distance}u"));
 
         writeln!(
             source,
             r#"
     workgroupBarrier();
-    if (lane & {mask}u) == 0u {{
+    if {active} {{
         scratch[lane] = {merge};
     }}"#
         )
@@ -130,7 +150,8 @@ fn emit_tree(
     } else if ty.packed_bits().is_some() {
         storage::summaries(ty, segment, 0)
     } else {
-        format!("combine(scratch[0], scratch[{stride}])")
+        let last = if sequential { 1 } else { stride };
+        format!("combine(scratch[0], scratch[{last}])")
     };
 
     // skip padding groups in a 2d grid
@@ -398,9 +419,11 @@ mod tests {
         ] {
             validate(&source, 256);
 
-            assert!(source.contains("block * 1024u + lane * 4u"));
+            assert!(source.contains("block * 1024u + lane * 4u;"));
+            assert!(source.contains("start + offset;"));
+            assert!(source.contains("if lane < 128u"));
             assert_eq!(source.matches("workgroupBarrier();").count(), 8);
-            assert!(source.contains("combine(scratch[0], scratch[128])"));
+            assert!(source.contains("combine(scratch[0], scratch[1])"));
         }
     }
 

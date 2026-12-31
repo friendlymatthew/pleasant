@@ -34,3 +34,7 @@ harness = false
 [[bench]]
 name = "reduce"
 harness = false
+
+[[bench]]
+name = "readback"
+harness = false

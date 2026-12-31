@@ -84,6 +84,9 @@ impl Allocation {
     }
 }
 
+// below this size, copying unused capacity costs less than waiting for the count first
+const SINGLE_READBACK_LIMIT: u64 = 1 << 20;
+
 /// A typed allocation in GPU memory.
 ///
 /// Cloned handles and compiled graphs share the same allocation.
@@ -140,17 +143,7 @@ impl<T: StorageType> Buffer<T> {
             .max_buffer_size
             .min(limits.max_storage_buffer_binding_size);
 
-        let bytes = if T::TYPE == Type::Bool {
-            len.div_ceil(8)
-        } else {
-            len.checked_mul(size_of::<T>())
-                .context("buffer size overflow")?
-        } as u64;
-
-        let size = bytes
-            .max(size_of::<T>() as u64)
-            .checked_next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
-            .context("buffer alignment overflow")?;
+        let size = Self::byte_len(len)?;
 
         ensure!(size <= limit);
 
@@ -256,6 +249,21 @@ impl<T: StorageType> Buffer<T, Dynamic> {
 }
 
 impl<T: StorageType, L: Length> Buffer<T, L> {
+    // the size of a nonempty allocation, padded to whole words
+    fn byte_len(len: usize) -> Result<u64> {
+        let bytes = if T::TYPE == Type::Bool {
+            len.div_ceil(8)
+        } else {
+            len.checked_mul(size_of::<T>())
+                .context("buffer size overflow")?
+        } as u64;
+
+        bytes
+            .max(size_of::<T>() as u64)
+            .checked_next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+            .context("buffer alignment overflow")
+    }
+
     /// The maximum number of elements this allocation can hold.
     pub fn capacity(&self) -> usize {
         self.allocation.capacity
@@ -297,16 +305,34 @@ impl<T: StorageType, L: Length> Buffer<T, L> {
         &self.allocation.raw
     }
 
-    /// Stage the full allocation and decode only the valid prefix.
-    /// Dynamic buffers transfer the count alongside the data in a single wait.
+    /// Copy the elements back to the CPU and wait for the transfer.
+    ///
+    /// Small dynamic buffers transfer their count and full capacity in a single wait.
+    /// Larger ones read the count first and then transfer only the live elements.
     pub fn to_vec(&self) -> Result<Vec<T>> {
         if self.capacity() == 0 {
             return Ok(Vec::new());
         }
 
+        match &self.allocation.count {
+            Some(count) if self.allocation.raw.size() > SINGLE_READBACK_LIMIT => {
+                let len = count.to_vec()?[0] as usize;
+                ensure!(len <= self.capacity(), "gpu count exceeds capacity");
+
+                if len == 0 {
+                    return Ok(Vec::new());
+                }
+
+                self.read(len, None)
+            }
+            count => self.read(self.capacity(), count.as_deref()),
+        }
+    }
+
+    // transfer the first elements, of which a count on the GPU may keep fewer
+    fn read(&self, len: usize, count: Option<&Buffer<u32>>) -> Result<Vec<T>> {
         let device = self.allocation.gpu.device();
-        let size = self.allocation.raw.size();
-        let count = self.allocation.count.as_deref();
+        let size = Self::byte_len(len)?;
         let staging_size = size + if count.is_some() { 4 } else { 0 };
 
         let staging = create_buffer(
@@ -333,7 +359,7 @@ impl<T: StorageType, L: Length> Buffer<T, L> {
 
             let (bytes, suffix) = bytes.split_at(size as usize);
             let len = if suffix.is_empty() {
-                self.capacity()
+                len
             } else {
                 bytemuck::pod_read_unaligned::<u32>(suffix) as usize
             };
@@ -413,6 +439,51 @@ mod tests {
             [0, 128, 255]
         );
         Ok(())
+    }
+
+    #[test]
+    fn dynamic_readback_matches_on_both_sides_of_the_limit() -> Result<()> {
+        fn check<T: StorageType + PartialEq + std::fmt::Debug>(
+            gpu: &Gpu,
+            value: impl Fn(u32) -> T,
+        ) -> Result<()> {
+            let limit = SINGLE_READBACK_LIMIT as usize;
+            let len = |bytes| {
+                if T::TYPE == Type::Bool {
+                    bytes * 8
+                } else {
+                    bytes / size_of::<T>()
+                }
+            };
+
+            for n in [len(limit), len(limit) + 1] {
+                let values = (0..n as u32).map(&value).collect::<Vec<_>>();
+                let input = Buffer::from_slice(gpu, &values)?;
+                let end = Buffer::<u32>::zeros(gpu, 1)?;
+                let graph = input
+                    .iter()
+                    .enumerate()
+                    .with_buffer(&end)
+                    .filter(|((i, _), end)| i.lt(end.get(0u32).unwrap_or(0)))
+                    .map(|((_, value), _)| value)
+                    .compile()?;
+
+                for live in [0, 1, 33, n] {
+                    end.copy_from_slice(&[live as u32])?;
+
+                    assert_eq!(graph.run()?.to_vec()?, values[..live]);
+                }
+            }
+
+            Ok(())
+        }
+
+        let gpu = Gpu::new()?;
+
+        check(&gpu, |i| i)?;
+        check(&gpu, |i| i as u8)?;
+        check(&gpu, |i| i as u16)?;
+        check(&gpu, |i| i % 3 == 0)
     }
 
     #[test]

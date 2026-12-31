@@ -13,41 +13,41 @@ VUID-StandaloneSpirv-None-10684 Function Offset pleasant map-3dfbc0a8463aff77.sp
 VUID-StandaloneSpirv-None-10684 Function Offset pleasant map-83f5eb58f442a06d.spv
 VUID-StandaloneSpirv-None-10684 Function Offset pleasant map-ab14213343cbcc43.spv
 VUID-StandaloneSpirv-None-10684 Function Offset pleasant map-e157fc4ba2b022e7.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-0bafacd93231ed83.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-0bfd6aff568470ba.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-16138fe4684ea644.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-19d9842740008d65.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-081cf99d08a7c3e4.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-14bb5010b2ce7c7e.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-1b41156d5c096e51.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-30581f9cbcf075fc.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-305e362fc9bb7911.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-30de54ca2cfef2db.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-3a7d524ef22e641a.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-46965b8dc1360e64.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-5427a8ba8806e3a1.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-5737e6cc22e54c18.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-4a5c38014869b14c.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-4b03d60df2e0c960.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-5b19c4c245b36375.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-6b25ffd890ec160a.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-6aa9136f28761306.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-6c14d6a5ca509b22.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-6eb5608c98f86374.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-6f9e093f2ddab0bb.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-73207926c805cde8.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-7445ed3a8620ea8b.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-7bebbf26347b7622.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-7e849e22651f5c62.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-7ee705eb87ca8f50.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-832319d168b65291.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-8843c8e85cf5faef.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-9a585d3cb9d37633.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-9d7fff25c8d2ea67.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-9f9470921fee0ae8.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-ace23b8e50bcab8c.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-aff7b3b0d8799f10.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-b59e3190055ae7c6.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-b852a47363da2ac2.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-888e0969f660fd25.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-8ade56a93c6adc00.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-a35a602d6192fed0.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-a9135cd06dbd536a.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-b1cc4618c1b8723c.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-b8cf82c1b0f19ec6.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-c0d3b41b3e3904b5.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-c3f7b195deb04563.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-c865cc56a91fe03b.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-c940b684390c5f98.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-cb2ef19cbcea9488.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-ccd81c5a8a100f9a.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-d2f10da3f3c9d36c.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-e884bccc84560f0b.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-c6974c79de79f3a4.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-d5593fc59bb92711.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-dba40c9b096fda62.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-dc1223765c9cb683.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-e159b40254b24fb0.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-f251ce0a164872fc.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-feacfa2a8c387b17.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-f35d553819aeaa46.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-f6688741a258261d.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant initial reduction-fc2033d5db61862d.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-106cab7ebb393b75.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-17fa7d067c35d204.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-24bc29d643d222e3.spv
@@ -82,26 +82,26 @@ VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-f6dd0b9796e6d060.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-f72ba8b4c039577a.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant local prefix scan-fbbd28b91b0a7b7a.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-06e1e9a8454caff8.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-23c4e408814bc607.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-1819b15c07f1001e.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-1f0c9dee30851810.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-260f524b283981d5.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-2b2d3468395422f1.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-2c18fd577df39981.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-30bca933a1b0bd1c.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-32b2ea09eab5e932.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-4a5012eee7144edf.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-5ad52c31cd6c88ae.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-5cb886e664f39592.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-6e42da3eb48a7df2.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-70019f9eb3346ca4.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-8388c3c58c704ed0.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-891ecf342cec80ba.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-72160af2a81ad70a.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-72698224b2b5d396.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-8a34a5ed1e091505.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-8afa91d8ee975a09.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-8f17adb528f545af.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-a1439fe862f4a44b.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-a5f530cb1beeae3b.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-bfb2da83ada41d1d.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-c79bf7784b139bfd.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-d01d432b331a499c.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-d96e3e491640435d.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-ff3beb2be01ee0d6.spv
-VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-ffc3a8ec6ab89281.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-e090c86a804657dc.spv
+VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant partial reduction-e3df5a14dd1d32c8.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-07356a4f38e7184f.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-37874af8e36a0de4.spv
 VUID-StandaloneSpirv-None-10684 Workgroup ArrayStride pleasant prefix scan of block totals-3d390914259368ae.spv

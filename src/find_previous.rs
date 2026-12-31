@@ -86,7 +86,7 @@ impl<O: StorageType> FindPrevious<O> {
             workgroup_size: WIDTH,
             items_per_thread: 1,
         };
-        let summarize = wgsl::emit_reduce(&self.monoid, None, config);
+        let summarize = wgsl::emit_reduce(&self.monoid, None, config, Default::default());
         let guard = self
             .guard
             .as_ref()

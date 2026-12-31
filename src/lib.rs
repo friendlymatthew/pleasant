@@ -94,6 +94,7 @@ pub use pleasant_derive::GpuStruct;
 pub mod __private {
     pub use crate::expr::IntoExpr;
     pub use crate::ir::{Graph, Lit, NodeId};
+    pub use crate::stream::benchmark_reduction;
     pub use crate::types::{GpuType, Struct, StructField, Type};
     pub use bytemuck::{Pod, Zeroable};
 }
